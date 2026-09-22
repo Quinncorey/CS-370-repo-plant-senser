@@ -31,8 +31,11 @@ Planned targets; mark each as real once it exists.
 - NEVER weaken, skip, or delete a test to make the suite pass.
 
 ## Ownership
-- TODO <partner 1>: TODO (e.g., capture pipeline, kernel-facing code: src/capture, src/drv)
-- TODO <partner 2>: TODO (e.g., storage layer, analysis engine: src/store, src/analysis)
+- Quinn Corey: capture pipeline, kernel-facing code (src/capture, src/drv)
+- Larry Ornelas: storage layer, analysis engine (src/store, src/analysis)
+<!-- Proposed split; confirm or swap before the M2 design doc. -->
+- Session owner: each partner states "This is Quinn's session" or
+  "This is Larry's session" at the start of every Claude Code session.
 - Shared: supervisor, interface. The agent edits outside the current
   session owner's area only when told explicitly whose session this is.
 
