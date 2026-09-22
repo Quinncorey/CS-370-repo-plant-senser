@@ -1,0 +1,36 @@
+# Build outputs
+*.o
+*.a
+*.so
+*.d
+build/
+bin/
+
+# Kernel module build artifacts (if you do menu item A)
+*.ko
+*.mod
+*.mod.c
+*.cmd
+.tmp_versions/
+Module.symvers
+modules.order
+
+# Sanitizer / debugging leftovers
+core
+vgcore.*
+*.dSYM/
+
+# Local logs and data (soak logs get submitted separately, not committed as you go)
+*.log
+data/
+
+# Python caches (tools/ and ui/)
+__pycache__/
+*.pyc
+.venv/
+
+# Editor / OS junk
+.vscode/
+.idea/
+*.swp
+.DS_Store
