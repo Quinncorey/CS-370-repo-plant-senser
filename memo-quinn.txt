@@ -14,5 +14,4 @@ or one pipeline) rather than merely coexist.
 First guess at two items from the Section 3.2 menu, one sentence
 of justification each. Allowed to change by the design doc.
 ## The risk
-The single thing most likely to sink this project. Name it now;
-it is cheaper to meet in Week 5 than in Week 14.
+well coordination is most likely to sink this as there has not been a lot of comunication
