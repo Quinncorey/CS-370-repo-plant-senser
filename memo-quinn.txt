@@ -1,17 +1,29 @@
 # Problem memo -- plant-senser (quinn corey, larry)
 ## The user
-A person or place, named or nameable. Who will this sit next to?
+My friend Kiara who I don't have an accurate number on the amount of plants she has but I know it's well over 
+20 given she is both a biology major and be insists that having more houseplants makes a better home
+
 ## The problem
-What goes wrong, how often, and what it costs (money, worry,
-ruined batches, missed warnings). Observable, not hypothetical.
+House plants can often die from too much or too little attention I'm not exactly sure how many she has
+ lost over the years but I know that worrying about making sure that every one of them gets enough care has definitely been a thing
+
 ## Why a device
-The 3 a.m. test: why must something be physically present and
-always awake? Why doesn’t a phone app already solve this?
+Phone apps like Planta already send watering reminders, but they only have a calendar.
+ They assume a plant needs water every N days, no matter whether the room was hot and dry that week or cool and humid. 
+ A device in the soil measures what is actually happening. It also watches the whole time, so it can catch a fast drying trend, such as a heat wave or a heater turning on, 
+ before the plant wilts, even when nobody is home to check.
+
 ## The sensors
-Which two (or more), and how they COOPERATE (fused, correlated,
-or one pipeline) rather than merely coexist.
+There are two: a soil moisture sensor and a temperature/humidity sensor. They are fused into a single prediction rather than read separately:
+
+Soil moisture tells you where the plant is now.
+Temperature and humidity tell you how fast it's drying. Warm, dry air pulls water out of soil and leaves much faster than cool, humid air (this is called evapotranspiration).
+Together they give a forecast: "at the current drying rate, soil will hit this plant's threshold in about 30 hours." 
+The plant database supplies that threshold for each species (a succulent wants to dry out; a fern doesn't).
+
 ## The mechanisms
-First guess at two items from the Section 3.2 menu, one sentence
-of justification each. Allowed to change by the design doc.
+the append only history is good for this as mid operation power cut mean it would not ruin all memory. 
+a Multiprocess operator Let's each sensor run its own process and then report back to the overall meaning this is a lot cheaper and the supervisor can restart any dead children
+
 ## The risk
 well coordination is most likely to sink this as there has not been a lot of comunication
