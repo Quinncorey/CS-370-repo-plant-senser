@@ -1,0 +1,30 @@
+# Problem memo -- plant-senser (larry ornelas, quinn)
+## The user
+My parents grow a vast array of plants, whether that be decorative flowers like roses or food like jalapeno peppers.
+ However, they have lost a few plants due to various different reasons.
+
+## The problem
+Those plants die from being underwatered, overwatered, or due to an external condition.
+ Soil humidity changes, temperature changes, and light (or lack thereof) kills those plants the most often.
+
+## Why a device
+Phone apps are not descriptive enough and require inputting data on the user end.
+ Lots of data inaccuracies will be caused by this and the plant will die anyway.
+ Sensors take care of this problem. 
+
+## The sensors
+There are two different sensors: a soil moisture sensor that is placed directly into the soil and a temperature/humidity sensor that sits outside. 
+
+Soil moisture tells you where the plant is now.
+Temperature and humidity tell you how fast it's drying by external factors. 
+ Warm, dry air pulls water out of soil and leaves much faster than cool, humid air.
+ Together they give a update on a small screen: "at the current drying rate, soil will hit this plant's threshold in about 30 hours." 
+ The plant database supplies that threshold for each species. Some plants want to be watered less, others need more water.
+
+## The mechanisms
+The custom storage layer will record the history of soil moisture, temperature and humidity that survives a powercut.
+The multi-process architecture will allow one sensor to keep running if the other fails. 
+ This will enable the process to log the failure and degrade the process instead of crashing.
+
+## The risk
+Water and soil may damage our sensors or the electrial system they are apart of.
