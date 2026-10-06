@@ -1,0 +1,1 @@
+-- species_seed.sql: species profiles (moisture and temperature thresholds)

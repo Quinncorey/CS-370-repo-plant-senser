@@ -1,0 +1,1 @@
+-- schema.sql: plants.db table definitions

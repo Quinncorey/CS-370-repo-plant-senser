@@ -22,7 +22,7 @@ vgcore.*
 
 # Local logs and data (soak logs get submitted separately, not committed as you go)
 *.log
-data/
+/data/
 
 # Python caches (tools/ and ui/)
 __pycache__/
