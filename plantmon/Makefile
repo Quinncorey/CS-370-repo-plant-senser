@@ -1,1 +1,75 @@
 # Makefile: top-level build: builds everything, `make install`
+#
+# Storage targets only so far (other daemons are still stubs):
+#   make            build/bin/plant-store
+#   make test       unit tests + crashsim (200 kills)
+#   make asan       same tests under clang ASan+UBSan (gcc's libasan is not
+#                   installed on the CS lab machines)
+#   make memcheck   unit tests under valgrind
+#   make bench      fsync-interval sweep for the mechanism D write-up
+
+BUILD    ?= build
+CC       ?= cc
+SAN      ?=
+CFLAGS   ?= -O2 -g
+CFLAGS   += -std=c17 -Wall -Wextra -Werror -Wvla -Iinclude -Istore $(SAN)
+LDFLAGS  += $(SAN)
+LDLIBS   += -lpthread -lrt
+SQLITE   := -lsqlite3
+
+PLOG_OBJS := $(BUILD)/store/plog.o $(BUILD)/include/crc32.o
+DB_OBJS   := $(BUILD)/store/plantdb.o
+TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_plantdb $(BUILD)/bin/crashsim
+
+.PHONY: all test asan memcheck bench clean
+all: $(BUILD)/bin/plant-store
+
+$(BUILD)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/bin/plant-store: $(BUILD)/store/plant-store.o $(PLOG_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/bin/test_crc32: $(BUILD)/tests/test_crc32.o $(BUILD)/include/crc32.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/bin/test_plog: $(BUILD)/tests/test_plog.o $(PLOG_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/bin/crashsim: $(BUILD)/tests/crashsim.o $(PLOG_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/bin/bench_plog: $(BUILD)/tests/bench_plog.o $(PLOG_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/bin/test_plantdb: $(BUILD)/tests/test_plantdb.o $(DB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
+
+test: all $(TESTS)
+	$(BUILD)/bin/test_crc32
+	$(BUILD)/bin/test_plog
+	$(BUILD)/bin/test_plantdb data
+	$(BUILD)/bin/crashsim 200
+
+asan:
+	$(MAKE) BUILD=build/asan CC=clang SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" test
+
+memcheck: $(TESTS)
+	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_crc32
+	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_plog
+	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_plantdb data
+
+bench: $(BUILD)/bin/bench_plog
+	$(BUILD)/bin/bench_plog
+
+clean:
+	rm -rf build
+
+-include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
