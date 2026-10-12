@@ -80,3 +80,4 @@ review in the same PR: plantmon_uapi.h, ring.h, proto.h, schema.sql.
   /proc/interrupts). No fixes proposed from a verbal description.
 - Commit only from a green state; message format "M<n>: <what>".
  
+ 
