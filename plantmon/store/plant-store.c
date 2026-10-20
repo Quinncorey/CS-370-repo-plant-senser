@@ -3,7 +3,8 @@
  * usage: plant-store [-d dir] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-S]
  *   -S  synthesize samples instead of reading the shm ring (all flagged PS_F_SYNTH)
  *
- * Exit codes: 0 clean shutdown on SIGTERM/SIGINT, 1 startup failure, 2 runtime I/O failure.
+ * Exit codes: 0 clean shutdown on SIGTERM/SIGINT or when the supervisor goes
+ * away (heartbeat EPIPE), 1 startup failure, 2 runtime I/O failure.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -21,12 +22,14 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "heartbeat.h"
 #include "plog.h"
 #include "ring.h"
 
 #define DEFAULT_DIR     "/var/lib/plantmon/log"
 #define APPEND_PERIOD_S 1
 #define BATCH           256
+#define HB_STALL_S      3   /* withhold beats once the appender is idle this long */
 
 struct store {
 	struct plog *log;
@@ -36,6 +39,7 @@ struct store {
 	uint64_t max_bytes, max_age_s;
 	atomic_int stop;
 	atomic_int fatal;
+	atomic_uint_fast64_t progress;  /* appender loop count, read by T3 */
 };
 
 static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -142,6 +146,7 @@ static void *appender(void *arg)
 				if (plog_append(st->log, buf, n, 0) != 0)
 					goto fail;
 		}
+		atomic_fetch_add(&st->progress, 1);
 		nap(st, APPEND_PERIOD_S);
 	}
 	return NULL;
@@ -171,7 +176,41 @@ static void *flusher(void *arg)
 	return NULL;
 }
 
-/* TODO(heartbeat.h): T3 heartbeat thread once the shared helper lands. */
+/* T3: beats at HB_PERIOD_S while the appender is looping; a wedged appender goes silent. */
+static void *heartbeat(void *arg)
+{
+	struct store *st = arg;
+	uint_fast64_t seen = atomic_load(&st->progress);
+	unsigned idle_s = 0;
+
+	while (!atomic_load(&st->stop)) {
+		uint_fast64_t p;
+
+		nap(st, HB_PERIOD_S);
+		if (atomic_load(&st->stop))
+			break;
+		p = atomic_load(&st->progress);
+		if (p != seen) {
+			seen = p;
+			idle_s = 0;
+		} else if (++idle_s >= HB_STALL_S) {
+			if (idle_s == HB_STALL_S)
+				logmsg("appender idle %us; withholding heartbeat", idle_s);
+			continue;
+		}
+		if (hb_beat() == 0)
+			continue;
+		if (errno == EPIPE) {
+			logmsg("supervisor gone; shutting down");
+			kill(getpid(), SIGTERM);  /* clean exit 0, not fatal */
+		} else {
+			logmsg("heartbeat send: %s", strerror(errno));
+			die_async(st);
+		}
+		break;
+	}
+	return NULL;
+}
 
 static int parse_u64(const char *s, uint64_t *out)
 {
@@ -192,9 +231,9 @@ int main(int argc, char **argv)
 	const char *dir = DEFAULT_DIR;
 	uint64_t v, seg_bytes = 0, last_seq;
 	struct plog_recovery rep;
-	pthread_t t1, t2;
+	pthread_t t1, t2, t3;
 	sigset_t set;
-	int sig, opt, rc = 0;
+	int sig, opt, hb, rc = 0;
 
 	while ((opt = getopt(argc, argv, "d:i:b:m:a:S")) != -1) {
 		switch (opt) {
@@ -234,9 +273,17 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	hb = hb_init();
+	if (hb < 0) {
+		logmsg("heartbeat fd from %s: %s", HB_ENV, strerror(errno));
+		return 1;
+	}
+	logmsg("heartbeat %s", hb ? "enabled" : "disabled (no " HB_ENV ")");
+
 	st.log = plog_open(dir, (size_t)seg_bytes, &rep);
 	if (!st.log) {
 		logmsg("cannot open log in %s", dir);
+		hb_close();
 		return 1;
 	}
 	logmsg("recovered %s: next_seq %" PRIu64 ", %zu segment(s), %" PRIu64 " torn bytes dropped%s",
@@ -246,6 +293,7 @@ int main(int argc, char **argv)
 	if (pthread_create(&t1, NULL, appender, &st) != 0) {
 		logmsg("pthread_create appender failed");
 		plog_close(st.log);
+		hb_close();
 		return 1;
 	}
 	if (pthread_create(&t2, NULL, flusher, &st) != 0) {
@@ -253,6 +301,16 @@ int main(int argc, char **argv)
 		atomic_store(&st.stop, 1);
 		pthread_join(t1, NULL);
 		plog_close(st.log);
+		hb_close();
+		return 1;
+	}
+	if (pthread_create(&t3, NULL, heartbeat, &st) != 0) {
+		logmsg("pthread_create heartbeat failed");
+		atomic_store(&st.stop, 1);
+		pthread_join(t1, NULL);
+		pthread_join(t2, NULL);
+		plog_close(st.log);
+		hb_close();
 		return 1;
 	}
 
@@ -261,6 +319,9 @@ int main(int argc, char **argv)
 	atomic_store(&st.stop, 1);
 	pthread_join(t1, NULL);
 	pthread_join(t2, NULL);
+	pthread_join(t3, NULL);
+	if (hb_close() != 0)
+		logmsg("close heartbeat fd: %s", strerror(errno));
 	if (st.ring && munmap(st.ring, sizeof(*st.ring)) != 0)
 		logmsg("munmap ring: %s", strerror(errno));
 	last_seq = plog_next_seq(st.log);
