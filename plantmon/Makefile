@@ -20,7 +20,8 @@ SQLITE   := -lsqlite3
 PLOG_OBJS := $(BUILD)/store/plog.o $(BUILD)/include/crc32.o
 DB_OBJS   := $(BUILD)/store/plantdb.o
 HB_OBJS   := $(BUILD)/include/heartbeat.o
-TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_plantdb $(BUILD)/bin/crashsim $(BUILD)/bin/test_heartbeat
+TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_plantdb $(BUILD)/bin/crashsim $(BUILD)/bin/test_heartbeat \
+             $(BUILD)/bin/test_store_hb
 
 .PHONY: all test asan memcheck bench clean
 all: $(BUILD)/bin/plant-store
@@ -57,21 +58,28 @@ $(BUILD)/bin/test_heartbeat: $(BUILD)/tests/test_heartbeat.o $(HB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
+$(BUILD)/bin/test_store_hb: $(BUILD)/tests/test_store_hb.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
 test: all $(TESTS)
 	$(BUILD)/bin/test_crc32
 	$(BUILD)/bin/test_plog
 	$(BUILD)/bin/test_plantdb data
 	$(BUILD)/bin/crashsim 200
 	$(BUILD)/bin/test_heartbeat
+	$(BUILD)/bin/test_store_hb $(BUILD)/bin/plant-store
 
 asan:
 	$(MAKE) BUILD=build/asan CC=clang SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" test
 
-memcheck: $(TESTS)
+memcheck: all $(TESTS)
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_crc32
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_plog
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_plantdb data
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_heartbeat
+	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
+		$(BUILD)/bin/test_store_hb $(BUILD)/bin/plant-store
 
 bench: $(BUILD)/bin/bench_plog
 	$(BUILD)/bin/bench_plog
