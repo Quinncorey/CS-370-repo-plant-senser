@@ -81,4 +81,7 @@ review in the same PR: plantmon_uapi.h, ring.h, proto.h, schema.sql.
 - Commit only from a green state; message format "M<n>: <what>".
 ## other
 - let add a rule you need explicit permishion to make git branches please as it has been causeing issues with git and you making PR's has been more of a pain then helpful
+# other
+- let add a rule you need explicit permishion to make git branches please as it has been causeing issues with git and you making PR's has been more of a pain then helpful
+ 
  
