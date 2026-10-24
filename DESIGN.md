@@ -3,8 +3,11 @@ Architecture. A diagram in the spirit of Figure 1: processes, threads, kernel co
 The diagram was made by Claude after we gave it the design specs.
 
 • Mechanism mapping. For each chosen menu item: which component implements it, and a justification from the user’s requirements (“the vibration analysis is meaningless above 2 ms of sampling jitter, hence SCHED_FIFO”). 
-Crash-consistent log, implemented by plant-store: records are appended with CRC32 and sequence numbers and fsynced once per minute to microSD. The analyzer needs an unbroken 24h moisture history to compute its watering trend, so a power cut may cost at most one minute of data and must never leave a corrupt log, hence checksummed appends with periodic fsync. Each record holds soil moisture, temperature and humidity, and optionally barometric pressure from the BME280. Adding pressure enlarges the record and the daily log size (~350 KB/day without it), but it doesn't change the mechanism or the one-minute loss bound.
+Crash-consistent log, implemented by plant-store: records are appended with CRC32 and sequence numbers and fsynced once per minute to microSD. The analyzer needs an unbroken 24h moisture history to compute its watering trend, so a power cut may cost at most one minute of data and must never leave a corrupt log, hence checksummed appends with periodic fsync. Each 32 B record holds one 10 s aggregate of soil moisture, temperature and humidity (~276 KB/day). Barometric pressure is not logged: the record has no room for it and the watering model doesn't use it.
 Supervision, implemented by plant-supervisor and the hardware watchdog: each process heartbeats at 1Hz and is restarted after 5s of silence, and the supervisor pets bcm2835_wdt with a 15s timeout. The monitor runs unattended, so no single hung process, including the supervisor, may silently stop logging, hence software restart backed by a hardware reset.
+These are the only two menu items we claim. There is no custom kernel module: the sampler reads the ADS1115 and BME280 itself through the stock i2c-dev driver (ioctl I2C_RDWR on /dev/i2c-1) and reads the button through the GPIO character device. The ADS1115 ALERT/RDY pin is not wired, so there is no sensor interrupt. Menu items A (char driver), B (threaded IRQ) and F (shared-memory ring) are not claimed; the ring below is plumbing, not a graded mechanism.
+Data path: plant-sampler -> shared-memory ring (32 B 10 s aggregates, 0.1 Hz, 64 slots ≈ 10 min of buffer) -> plant-store -> message queue (8 B summary after each append) -> plant-analyzer -> Unix socket (push, 1/min + events) -> plant-ui (HTTP dashboard on :8080, LAN only, plus a status LED on GPIO17) and plantctl.
+The LED shows the analyzer state, so it is never dark when things are fine: OK is a 50 ms blip every 10 s, NOT_READY a blip every 2 s, WATER_SOON 1 s on / 1 s off, WATER_NOW solid, OVERWATERED and ENV_WARNING a double blip every 3 s, and SENSOR_FAULT, a storage fault, or no message from the analyzer for 150 s a 5 Hz blink. When the data is synthesized or replayed, three quick blips every 30 s are added on top of the pattern, so the light is labeled too. The analyzer only sees records the store has already appended, so its live view matches what it rebuilds from the log after a restart.
 
 
 
@@ -21,9 +24,9 @@ Reading stuck at a rail, outside the calibrated dry–wet range, or flat over a 
 Sampler marks moisture invalid; analyzer excludes it and makes no watering decision; UI shows "probe fault"
 SENSOR_FAULT soil reason=range|flat value=…
 ADS1115 ADC
-Stops responding or stops raising ALERT/RDY
-I2C NACK/-EIO, or the 1Hz hrtimer fires with no ready IRQ
-Driver retries, then marks the soil sample missing; BME280 readings continue
+Stops responding, or a conversion never completes
+I2C NACK/-EIO, or the single-shot conversion is not ready by the next 1 Hz tick
+Sampler retries, then marks the soil sample missing; BME280 readings continue
 ADC_TIMEOUT with count, then ADC_RECOVERED
 BME280
 Stops responding, wrong chip, or returns skipped-measurement values
@@ -33,22 +36,22 @@ SENSOR_FAULT bme280 reason=nack|id|range
 I2C bus
 SDA held low (bus stuck)
 Both devices fail at once
-Driver attempts bus recovery; if it persists, all I2C readings marked missing
+Sampler attempts bus recovery; if it persists, all I2C readings marked missing
 I2C_BUS_STUCK, I2C_RECOVERY ok|failed
-plantsense.ko
-kfifo overflow because the reader fell behind
-Driver counts dropped records; sequence gap seen by sampler
-Oldest records dropped; sampler reports the gap
-KFIFO_OVERFLOW dropped=N
+Sampler-to-store ring
+Ring full because the store is down or fell behind for more than ~10 min (64 slots)
+Sampler's push fails; sampler counts dropped records
+New records dropped and counted; the next record the store gets carries the gap count
+RING_FULL dropped=N, then a PLOG_F_GAP record in the log
 Kernel (any hang)
-Kernel lockup or driver oops that freezes the system
+Kernel lockup or oops that freezes the system
 Supervisor can't run, so the watchdog isn't petted
 bcm2835_wdt hard-resets the board at 15s
 Boot marker after reset; sequence gap in the log
 plant-sampler
 Crash or hang
 Heartbeat missing for 5s
-Supervisor restarts it; the kfifo buffers ~3 min of records, so nothing is lost
+Supervisor restarts it; aggregates already in the ring are kept, and the 10 s window in progress at the crash is lost
 RESTART plant-sampler reason=heartbeat
 plant-store
 Crash or hang
@@ -105,7 +108,10 @@ CLOCK_UNSYNCED, then CLOCK_SYNCED offset=…
 
 • Storage and data. What is stored, at what rate, in what format, with what retention, and what happens to it when the power dies mid-write.
 
-The data is stored on the board in the small card and is checked every 30s in SQLite as to how it is stored, and likely we try to make it atomic so it is all or nothing, so it does nothing if power is lost mid-operation. 
+Sensor data goes to an append-only log on the microSD card (ext4), written only by plant-store. The log is a series of segment files (seg-<firstseq>.plog, rolled at 4 MB), each a sequence of fixed 32 B records, one per 10 s aggregate (0.1 Hz, 8,640 records ≈ 276 KB/day). A record is a 16 B header (CRC32 over the rest of the record, magic number, log flags such as GAP, sequence number) and a 16 B aggregate: monotonic seconds and a boot counter, mean soil moisture as a fraction of the pot's calibrated range, the soil spread (max − min) over the window, temperature, humidity, flags (SYNTH, REPLAY, TIME_UNSYNCED, soil invalid, BME280 invalid), and the number of 1 Hz reads in the window. The sampler pushes the record into the ring with sequence number and CRC empty; the store stamps both, appends, and fsyncs once a minute. Wall time is not stored per record; it is recovered from the CLOCK_SYNCED offset=… markers in the log.
+Retention: on ENOSPC, or past the configured size or age limit, the store deletes the oldest sealed segments (LOG_ROTATE deleted=…).
+Power cut mid-write: a record is durable once the fsync after it returns, so a cut loses at most the last minute. On the next start the store scans the tail of the last segment and truncates at the first record whose CRC or sequence number is wrong (RECOVERY truncated N bytes at seq S), so a torn write never leaves a corrupt log. Records are ordered by sequence number, not timestamp, because wall time is unknown until NTP syncs.
+SQLite (plants.db) holds configuration only: species profiles and calibration. It is read at start and on SIGHUP and is never on the sensor-data path.
 
 
  • Constraints and substitutions. What the ideal build would use, what you’re actually using, and what the gap costs: sensors downgraded, data synthesized or replayed, claims narrowed (Section 5). A design document with nothing to report here has usually not met its hardware yet. 
@@ -149,7 +155,7 @@ No feedback on how much water was delivered. May be dropped if time runs short; 
 Pressure
 —
 BME280 pressure channel
-Pressure has little effect on watering. We log and evaluate it as a measurement, but the watering model does not use it.
+Pressure has little effect on watering and the 32 B record has no room for it, so we don't log it.
 
 
 
@@ -162,7 +168,7 @@ Method
 Target
 1
 Sampling rate and jitter
-Timestamp each record in plantsense.ko; compute the interval between consecutive records over 24 h
+Timestamp each 1 Hz read in plant-sampler with CLOCK_MONOTONIC; compute the interval between consecutive reads over 24 h
 Mean 1.00 Hz ± 1%; 99th-percentile interval within 1 s ± 50 ms
 2
 Data loss in normal operation
@@ -186,12 +192,12 @@ Unplug the soil probe, then the BME280, 5 times each; time from unplug to SENSOR
 Fault logged within 20 s; the other sensor keeps logging
 7
 Event latency
-Press the button 20 times; compare the kernel IRQ timestamp with the time the dashboard shows the event
+Press the button 20 times; compare the kernel timestamp on the GPIO line event (timestamp_ns) with the time the dashboard shows the event
 95th percentile under 2 s
 8
 Storage growth
 Measure log size every 24 h for 7 days
-≤ 350 KB/day (recalculate if pressure is logged)
+≤ 350 KB/day (estimate 276 KB/day of records plus markers)
 9
 Resource use
 Sample CPU and memory with pidstat every 10 s over 24 h
@@ -205,19 +211,8 @@ Temperature within ±1 °C of reference; soil reading repeatable within ±3% of 
 
 • Ownership map. Which partner owns which subsystems (Section 10.1). Ownership means first authorship and answerability at the defense, not exclusivity. 
 
-Quinn
-Unclaimed
-Larry
-database
-Interface 
-Kernel drivers
-Kernel user
-Sampler daemon,
-Storage demon
-Sampler-to-store shared-memory ring 
-Data schema and species profiles
-Analysis engine
-Shared plumbing: heartbeat helper, config, mqueue sysctl, build and install 
+We assign ownership by claim, not up front. Nobody owns a subsystem until they start it. To take one, a partner commits the claim (the subsystem added under their name in CLAUDE.md, commit message "M<n>: claim <subsystem>") and then starts work. The claimer is the default expert at the defense, and both partners must still be able to explain every subsystem. Changes to the shared contracts (plantmon_uapi.h, ring.h, proto.h, schema.sql) need the other partner's review whoever holds the claim.
+Subsystems: sampler, store (mechanism D), ring, data schema and species profiles, analyzer, supervisor and watchdog (mechanism E), interface (dashboard, LED, plantctl), and shared plumbing (heartbeat helper, config, mqueue sysctl, build and install). CLAUDE.md lists the current claims.
 
 
 
