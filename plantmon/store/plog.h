@@ -21,21 +21,7 @@
 
 #include "plantmon_uapi.h"
 
-#define PLOG_REC_SIZE   32u
-#define PLOG_MAGIC      0x504Cu    /* "PL" */
 #define PLOG_SEG_BYTES  (4u << 20) /* default roll size */
-
-/* plog_rec.flags */
-#define PLOG_F_GAP      0x0001u    /* samples were lost upstream; s.value = count */
-
-struct plog_rec {
-	uint32_t crc;      /* crc32_ieee over bytes 4..31 */
-	uint16_t magic;    /* PLOG_MAGIC */
-	uint16_t flags;    /* PLOG_F_* */
-	uint64_t seq;
-	struct ps_sample s;
-};
-_Static_assert(sizeof(struct plog_rec) == PLOG_REC_SIZE, "plog_rec must be 32 B");
 
 struct plog_recovery {
 	uint64_t next_seq;        /* seq the next append will get */
@@ -47,8 +33,11 @@ struct plog;
 
 /* Opens (creating dir and first segment if needed) and recovers. seg_bytes 0 = default. */
 struct plog *plog_open(const char *dir, size_t seg_bytes, struct plog_recovery *rep);
-/* Appends n samples as n records, one write() per call. flags go on every record. */
-int plog_append(struct plog *log, const struct ps_sample *s, size_t n, uint16_t flags);
+/*
+ * Appends n records, one write() per batch. Each record's flags and payload are
+ * kept; crc, magic and seq are overwritten (the caller's array is not modified).
+ */
+int plog_append(struct plog *log, const struct plog_rec *recs, size_t n);
 /* fdatasync the active segment. */
 int plog_sync(struct plog *log);
 /* Deletes oldest sealed segments while total > max_bytes or mtime older than max_age_s (0 = no limit). */

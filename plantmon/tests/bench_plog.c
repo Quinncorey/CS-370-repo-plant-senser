@@ -83,7 +83,7 @@ static void rm_dir(const char *dir)
 
 static int run(const struct policy *pol, const char *dir, unsigned secs, unsigned rate, const char *dev)
 {
-	struct ps_sample *batch = calloc(rate, sizeof(*batch));
+	struct plog_rec *batch = calloc(rate, sizeof(*batch));
 	uint64_t *lat = calloc((size_t)secs * rate + 1, sizeof(*lat));
 	size_t nlat = 0;
 	uint64_t at_risk = 0, max_risk = 0, written = 0, t0;
@@ -106,15 +106,15 @@ static int run(const struct policy *pol, const char *dir, unsigned secs, unsigne
 
 	for (unsigned sec = 1; sec <= secs; sec++) {
 		for (unsigned i = 0; i < rate; i++)
-			batch[i] = (struct ps_sample){
-				.ts_ns = written + i, .channel = (uint16_t)(i / 3), .kind = (uint8_t)(1 + i % 3),
-				.flags = PS_F_SYNTH, .value = (int32_t)(written + i),
-			};
+			batch[i] = (struct plog_rec){ .agg = {
+				.mono_s = (uint32_t)(written + i), .soil = 5000, .n = 10,
+				.flags = PS_F_SYNTH,
+			} };
 		if (pol->sync_every_s == 0) {
 			for (unsigned i = 0; i < rate; i++) {
 				uint64_t a;
 
-				if (plog_append(log, &batch[i], 1, 0) != 0)
+				if (plog_append(log, &batch[i], 1) != 0)
 					goto close;
 				a = mono_us();
 				if (plog_sync(log) != 0)
@@ -123,7 +123,7 @@ static int run(const struct policy *pol, const char *dir, unsigned secs, unsigne
 			}
 			max_risk = max_risk > 1 ? max_risk : 1;
 		} else {
-			if (plog_append(log, batch, rate, 0) != 0)
+			if (plog_append(log, batch, rate) != 0)
 				goto close;
 			at_risk += rate;
 			if (at_risk > max_risk)

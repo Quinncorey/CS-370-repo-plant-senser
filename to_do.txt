@@ -51,9 +51,6 @@ WHERE THE M2 DOC CONTRADICTS ITSELF: RULINGS (2026-10-24)
 
 BEFORE M3: DECISIONS AND UNBLOCKERS
 ------------------------------------
-[ ] Implement the record change: plantmon_uapi.h (aggregate struct), ring.h (slot type),
-    plog.[ch] (append API), and update every ps_sample user in store/ and tests/
-    (update the tests to the new record; never weaken them). Plan first.  [Both]  (new)
 [ ] Answer the 5 open items in the proto.h UDS proposal. The doc makes the UDS link a push
     stream (1/min + events, ~200 B/msg), so rework the proposal from request/reply to
     subscribe/push.  [Both]  (changed)
@@ -69,9 +66,8 @@ Contracts (each needs the other partner's review in the same PR):
 [ ] proto.h: define the mq summary struct (8 B). Sender is now the STORE, receiver the
     analyzer.  [L], Q reviews  (changed)
 [ ] proto.h: turn the UDS proposal into real subscribe/push structs.  [L], Q reviews  (changed)
-[ ] ring.h: replace the 1024 x 16 B ps_sample ring with the 32 B aggregate record, 64
-    slots (ruling 3). Decide who creates and unlinks it (the store already attaches and
-    retries, so the sampler creating it is the natural fit).  [Both]  (changed)
+[ ] ring.h: decide who creates and unlinks the ring (the store already attaches and
+    retries, so the sampler creating it is the natural fit). Slot type + 64 slots done.  [Both]
 [ ] Set the mq name, depth, and msgsize; fill in system/90-plantmon-mqueue.conf.  [L]
 [ ] schema.sql changes (e.g. relay/button tables) only with both reviewing.  [Both]
 
@@ -294,3 +290,7 @@ Decisions and rulings (moved from BEFORE M3, 2026-10-24):
 [x] plantmon_uapi.h ioctls: dropped (module cut). The PS_F_* flags may still live there.
 [x] Removed kernel/, 99-plantsense.rules, plantsense.conf, the overlay; stripped the
     uapi ioctl TODO. One commit, both agreed.  (2026-10-24)
+[x] Record change: 16 B pm_agg (10 s aggregate) + pm_gap in a 32 B plog_rec, now in
+    plantmon_uapi.h (stdint types); ring slots are plog_rec, 64 slots; plog_append takes
+    records and stamps crc/magic/seq. Tests ported (seq in mono_s) + payload round-trip
+    test added.  (2026-10-24)
