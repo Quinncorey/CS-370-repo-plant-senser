@@ -8,13 +8,16 @@ not just what the soil reading is." -->
 - User: TODO (memos name different users: Larry's parents, Quinn's friend Kiara; settle one)
 - Sensors: soil moisture + temperature/humidity, fused into one time-to-threshold
   forecast per species. Exact parts/buses: TODO
-- Menu mechanisms (Section 3.2): D storage + E multi-process (committed in memos).
-  The scaffold also contains A (char driver), B (threaded IRQ), F (shm ring);
-  keep them only if we measure them.
+- Menu mechanisms (Section 3.2): D storage + E multi-process, and only those.
+  Ruled 2026-10-24: no custom kernel module, so A (char driver), B (threaded IRQ)
+  and F (shm ring as a graded mechanism) are cut. The sampler uses stock i2c-dev
+  (ioctl I2C_RDWR on /dev/i2c-1) and the GPIO chardev; ADS1115 ALERT/RDY is not wired.
 - Target board: TODO (Pi 4 / Pi 5 / Zero 2 W)
 ## Architecture (all source lives under plantmon/)
-kernel/plantsense.c -> sampler/plant-sampler.c -> (shm ring) -> store/plant-store.c
-sampler -> (mqueue) -> analyzer/plant-analyzer.c -> (UDS) -> ui/plant-ui.c, ui/plantctl.c
+i2c-dev + GPIO chardev -> sampler/plant-sampler.c -> (shm ring: 32 B 10 s aggregates,
+64 slots) -> store/plant-store.c -> (mqueue, 8 B summary after each append)
+-> analyzer/plant-analyzer.c -> (UDS push) -> ui/plant-ui.c (dashboard :8080 LAN-only + LED),
+ui/plantctl.c
 supervisor/plant-supervisor.c forks the 4 daemons (sampler, store, analyzer, ui).
 Shared wire formats: include/plantmon_uapi.h, ring.h, proto.h. Schema: data/schema.sql.
  
@@ -38,33 +41,35 @@ Planned targets; mark each as real once it exists. Run from plantmon/.
 - NEVER weaken, skip, or delete a test to make the suite pass.
 ## Ownership
 Ownership = first authorship and answerability at the defense, not exclusivity.
-Both partners must be able to explain everything in their own columns.
- 
-**Quinn Corey** 
-**Larry Ornelas**
-**Shared, one default expert each** (both must be able to explain it)
-- plantmon/include/heartbeat.[ch]: Larry drafts (supervisor consumes it)
-- plantmon/config/plantmon.conf, plantmon/system/90-plantmon-mqueue.conf: Larry drafts
-- plantmon/Makefile, plantmon/scripts/install.sh: Larry drafts, Quinn reviews
- (mechanisms D, E): storage, analysis, supervision
-- plantmon/store/, plantmon/include/crc32.[ch]
-- plantmon/data/ (schema.sql, species_seed.sql)
-- plantmon/analyzer/, plantmon/include/proto.h
-- plantmon/supervisor/
-- plantmon/systemd/ (plantmon.service, plantmon.tmpfiles.conf)
-(mechanisms A, B, F): kernel and capture side, plus the interface
-- plantmon/kernel/ (plantsense.c, Makefile, plantsense-overlay.dts)
-- plantmon/include/plantmon_uapi.h, plantmon/include/ring.h
-- plantmon/sampler/
-- plantmon/system/99-plantsense.rules, plantmon/system/plantsense.conf
-- plantmon/ui/ (plant-ui.c, plantctl.c, web/*)
+Both partners must be able to explain every subsystem.
+
+**Claim-on-start** (ruled 2026-10-24, both partners). Nobody owns a subsystem until
+they start it. To take one: add it under your name below, commit
+"M<n>: claim <subsystem>", then start work. The claimer is the default expert.
+
+**Quinn Corey**: (no claims yet)
+**Larry Ornelas**: (no claims yet)
+
+**Unclaimed subsystems**
+- capture: plantmon/sampler/
+- storage (mechanism D): plantmon/store/, plantmon/include/crc32.[ch]
+- ring: plantmon/include/ring.h
+- data: plantmon/data/ (schema.sql, species_seed.sql)
+- analysis: plantmon/analyzer/, plantmon/include/proto.h
+- supervision (mechanism E): plantmon/supervisor/, plantmon/systemd/
+- interface: plantmon/ui/ (plant-ui.c incl. LED, plantctl.c, web/*)
+- plumbing: plantmon/include/heartbeat.[ch], plantmon/include/plantmon_uapi.h,
+  plantmon/config/plantmon.conf, plantmon/system/90-plantmon-mqueue.conf,
+  plantmon/Makefile, plantmon/scripts/install.sh
+- to remove (module cut, one commit both agree): plantmon/kernel/,
+  plantmon/system/99-plantsense.rules, plantmon/system/plantsense.conf
 **Cross-boundary contracts.** Changing any of these needs the other partner's
 review in the same PR: plantmon_uapi.h, ring.h, proto.h, schema.sql.
  
 **Session rules**
 - Each partner states "This is Quinn's session" or "This is Larry's session"
   at the start of every Claude Code session.
-- The agent edits outside the current session owner's area only when told
+- The agent edits outside the current session owner's claims only when told
   explicitly, and says so in the commit message.
 - Review across the boundary: each partner reviews the other's work and logs
   at least one episode in PROMPTLOG.md.
@@ -79,9 +84,6 @@ review in the same PR: plantmon_uapi.h, ring.h, proto.h, schema.sql.
 - Hardware bugs: paste real evidence (dmesg, timing capture,
   /proc/interrupts). No fixes proposed from a verbal description.
 - Commit only from a green state; message format "M<n>: <what>".
-## other
-- let add a rule you need explicit permishion to make git branches please as it has been causeing issues with git and you making PR's has been more of a pain then helpful
-# other
-- let add a rule you need explicit permishion to make git branches please as it has been causeing issues with git and you making PR's has been more of a pain then helpful
+- Ask for explicit permission before creating any git branch. Do not open PRs.
  
  
