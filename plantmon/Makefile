@@ -21,7 +21,7 @@ PLOG_OBJS := $(BUILD)/store/plog.o $(BUILD)/include/crc32.o
 DB_OBJS   := $(BUILD)/store/plantdb.o
 HB_OBJS   := $(BUILD)/include/heartbeat.o
 TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_plantdb $(BUILD)/bin/crashsim $(BUILD)/bin/test_heartbeat \
-             $(BUILD)/bin/test_store_hb
+             $(BUILD)/bin/test_store_hb $(BUILD)/bin/test_store_mq
 
 .PHONY: all test asan memcheck bench clean
 all: $(BUILD)/bin/plant-store
@@ -62,6 +62,10 @@ $(BUILD)/bin/test_store_hb: $(BUILD)/tests/test_store_hb.o
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
+$(BUILD)/bin/test_store_mq: $(BUILD)/tests/test_store_mq.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
 test: all $(TESTS)
 	$(BUILD)/bin/test_crc32
 	$(BUILD)/bin/test_plog
@@ -69,6 +73,7 @@ test: all $(TESTS)
 	$(BUILD)/bin/crashsim 200
 	$(BUILD)/bin/test_heartbeat
 	$(BUILD)/bin/test_store_hb $(BUILD)/bin/plant-store
+	$(BUILD)/bin/test_store_mq $(BUILD)/bin/plant-store
 
 asan:
 	$(MAKE) BUILD=build/asan CC=clang SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" test
@@ -80,6 +85,8 @@ memcheck: all $(TESTS)
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_heartbeat
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
 		$(BUILD)/bin/test_store_hb $(BUILD)/bin/plant-store
+	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
+		$(BUILD)/bin/test_store_mq $(BUILD)/bin/plant-store
 
 bench: $(BUILD)/bin/bench_plog
 	$(BUILD)/bin/bench_plog

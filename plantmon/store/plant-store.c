@@ -1,8 +1,13 @@
 /* plant-store.c: T1 appender (CRC32 + seq), T2 flusher (fsync 1/min), T3 heartbeat, crash recovery
  *
- * usage: plant-store [-d dir] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-S]
+ * usage: plant-store [-d dir] [-q mq_name] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-S]
+ *   -q  summary queue name (default PM_MQ_NAME); tests pass a private one
  *   -S  synthesize aggregates instead of reading the shm ring (all flagged PS_F_SYNTH;
  *       one per APPEND_PERIOD_S, i.e. faster than the real 0.1 Hz)
+ *
+ * After each append T1 sends one 8 B pm_mq_summary (proto.h). Any send failure,
+ * full queue included, exits 2: the records are already in the log and the
+ * analyzer catches up from its own cursor after the restart.
  *
  * Exit codes: 0 clean shutdown on SIGTERM/SIGINT or when the supervisor goes
  * away (heartbeat EPIPE), 1 startup failure, 2 runtime I/O failure.
@@ -12,6 +17,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <mqueue.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -25,6 +31,7 @@
 
 #include "heartbeat.h"
 #include "plog.h"
+#include "proto.h"
 #include "ring.h"
 
 #define DEFAULT_DIR     "/var/lib/plantmon/log"
@@ -34,6 +41,7 @@
 
 struct store {
 	struct plog *log;
+	mqd_t mq;              /* summary queue to the analyzer, write-only, non-blocking */
 	struct pm_ring *ring;  /* NULL until attached (or in synth mode) */
 	int synth;
 	unsigned sync_s;
@@ -103,6 +111,54 @@ static int ring_attach(struct store *st)
 	return 0;
 }
 
+static void close_mq(mqd_t q)
+{
+	if (mq_close(q) != 0)
+		logmsg("mq_close: %s", strerror(errno));
+}
+
+/* Opens (creating if needed) the summary queue; refuses one whose attrs don't match proto.h. */
+static mqd_t mq_setup(const char *name)
+{
+	struct mq_attr want = { .mq_maxmsg = PM_MQ_DEPTH, .mq_msgsize = PM_MQ_MSGSIZE }, got;
+	mqd_t q = mq_open(name, O_WRONLY | O_CREAT | O_NONBLOCK, 0660, &want);
+
+	if (q == (mqd_t)-1) {
+		logmsg("mq_open %s: %s", name, strerror(errno));
+		return q;
+	}
+	if (mq_getattr(q, &got) != 0) {
+		logmsg("mq_getattr %s: %s", name, strerror(errno));
+		goto bad;
+	}
+	if (got.mq_maxmsg != PM_MQ_DEPTH || got.mq_msgsize != (long)PM_MQ_MSGSIZE) {
+		logmsg("mq %s: depth %ld msgsize %ld, want %d/%zu",
+		       name, got.mq_maxmsg, got.mq_msgsize, PM_MQ_DEPTH, PM_MQ_MSGSIZE);
+		goto bad;
+	}
+	return q;
+bad:
+	close_mq(q);
+	return (mqd_t)-1;
+}
+
+/* One pm_mq_summary per successful append. -1 on any send failure (caller exits 2). */
+static int doorbell(struct store *st, size_t n)
+{
+	struct pm_mq_summary m = {
+		.next_seq_lo = (uint32_t)plog_next_seq(st->log),
+		.appended = (uint16_t)n,   /* n <= BATCH (256) */
+		.store_status = 0,         /* PM_STORE_F_IO_FAULT comes with the EIO item */
+		.version = PM_MQ_VERSION,
+	};
+
+	if (mq_send(st->mq, (const char *)&m, sizeof(m), 0) != 0) {
+		logmsg("mq_send: %s", strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
 /* One synthetic aggregate: soil drying 80% -> 20% of range, temp/rh on a slow triangle. */
 static void synth_tick(struct plog_rec *rec, uint64_t tick)
 {
@@ -126,7 +182,7 @@ static void *appender(void *arg)
 	while (!atomic_load(&st->stop)) {
 		if (st->synth) {
 			synth_tick(buf, tick++);
-			if (plog_append(st->log, buf, 1) != 0)
+			if (plog_append(st->log, buf, 1) != 0 || doorbell(st, 1) != 0)
 				goto fail;
 		} else if (!st->ring) {
 			if (ring_attach(st) == 0)
@@ -140,12 +196,12 @@ static void *appender(void *arg)
 					.gap = { .mono_s = mono_s(), .lost = ov - seen_overruns } };
 
 				logmsg("ring overrun: %" PRIu32 " aggregates lost", ov - seen_overruns);
-				if (plog_append(st->log, &gap, 1) != 0)
+				if (plog_append(st->log, &gap, 1) != 0 || doorbell(st, 1) != 0)
 					goto fail;
 				seen_overruns = ov;
 			}
 			while ((n = ring_pop_batch(st->ring, buf, BATCH)) > 0)
-				if (plog_append(st->log, buf, n) != 0)
+				if (plog_append(st->log, buf, n) != 0 || doorbell(st, n) != 0)
 					goto fail;
 		}
 		atomic_fetch_add(&st->progress, 1);
@@ -153,7 +209,7 @@ static void *appender(void *arg)
 	}
 	return NULL;
 fail:
-	logmsg("append failed; exiting for supervisor restart");
+	logmsg("append or doorbell failed; exiting for supervisor restart");
 	die_async(st);
 	return NULL;
 }
@@ -230,16 +286,17 @@ static int parse_u64(const char *s, uint64_t *out)
 int main(int argc, char **argv)
 {
 	struct store st = { .sync_s = 60 };
-	const char *dir = DEFAULT_DIR;
+	const char *dir = DEFAULT_DIR, *mq_name = PM_MQ_NAME;
 	uint64_t v, seg_bytes = 0, last_seq;
 	struct plog_recovery rep;
 	pthread_t t1, t2, t3;
 	sigset_t set;
 	int sig, opt, hb, rc = 0;
 
-	while ((opt = getopt(argc, argv, "d:i:b:m:a:S")) != -1) {
+	while ((opt = getopt(argc, argv, "d:q:i:b:m:a:S")) != -1) {
 		switch (opt) {
 		case 'd': dir = optarg; break;
+		case 'q': mq_name = optarg; break;
 		case 'i':
 			if (parse_u64(optarg, &v) != 0 || v == 0 || v > 3600) {
 				logmsg("-i: sync interval must be 1..3600 s");
@@ -261,7 +318,7 @@ int main(int argc, char **argv)
 			break;
 		case 'S': st.synth = 1; break;
 		default:
-			fprintf(stderr, "usage: %s [-d dir] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-S]\n",
+			fprintf(stderr, "usage: %s [-d dir] [-q mq_name] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-S]\n",
 				argv[0]);
 			return 1;
 		}
@@ -282,9 +339,16 @@ int main(int argc, char **argv)
 	}
 	logmsg("heartbeat %s", hb ? "enabled" : "disabled (no " HB_ENV ")");
 
+	/* Before plog_open: a bad queue fails startup before anything touches disk. */
+	st.mq = mq_setup(mq_name);
+	if (st.mq == (mqd_t)-1) {
+		hb_close();
+		return 1;
+	}
 	st.log = plog_open(dir, (size_t)seg_bytes, &rep);
 	if (!st.log) {
 		logmsg("cannot open log in %s", dir);
+		close_mq(st.mq);
 		hb_close();
 		return 1;
 	}
@@ -294,6 +358,7 @@ int main(int argc, char **argv)
 
 	if (pthread_create(&t1, NULL, appender, &st) != 0) {
 		logmsg("pthread_create appender failed");
+		close_mq(st.mq);
 		plog_close(st.log);
 		hb_close();
 		return 1;
@@ -302,6 +367,7 @@ int main(int argc, char **argv)
 		logmsg("pthread_create flusher failed");
 		atomic_store(&st.stop, 1);
 		pthread_join(t1, NULL);
+		close_mq(st.mq);
 		plog_close(st.log);
 		hb_close();
 		return 1;
@@ -311,6 +377,7 @@ int main(int argc, char **argv)
 		atomic_store(&st.stop, 1);
 		pthread_join(t1, NULL);
 		pthread_join(t2, NULL);
+		close_mq(st.mq);
 		plog_close(st.log);
 		hb_close();
 		return 1;
@@ -322,6 +389,7 @@ int main(int argc, char **argv)
 	pthread_join(t1, NULL);
 	pthread_join(t2, NULL);
 	pthread_join(t3, NULL);
+	close_mq(st.mq);  /* no unlink: the supervisor owns that */
 	if (hb_close() != 0)
 		logmsg("close heartbeat fd: %s", strerror(errno));
 	if (st.ring && munmap(st.ring, sizeof(*st.ring)) != 0)

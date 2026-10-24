@@ -18,7 +18,7 @@
  * the queue after a clean full shutdown. Depth 8 x 8 B fits the kernel
  * defaults (fs.mqueue.msg_max = 10), so no sysctl override is needed.
  */
-#define PM_MQ_NAME     "/plantmon-summary"
+#define PM_MQ_NAME     "/Plant_Queue_1"
 #define PM_MQ_DEPTH    8
 #define PM_MQ_VERSION  1u
 
