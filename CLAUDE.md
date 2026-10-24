@@ -61,8 +61,6 @@ they start it. To take one: add it under your name below, commit
 - plumbing: plantmon/include/heartbeat.[ch], plantmon/include/plantmon_uapi.h,
   plantmon/config/plantmon.conf, plantmon/system/90-plantmon-mqueue.conf,
   plantmon/Makefile, plantmon/scripts/install.sh
-- to remove (module cut, one commit both agree): plantmon/kernel/,
-  plantmon/system/99-plantsense.rules, plantmon/system/plantsense.conf
 **Cross-boundary contracts.** Changing any of these needs the other partner's
 review in the same PR: plantmon_uapi.h, ring.h, proto.h, schema.sql.
  

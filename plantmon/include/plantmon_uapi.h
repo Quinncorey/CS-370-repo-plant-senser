@@ -1,4 +1,4 @@
-/* plantmon_uapi.h: 16 B sample record and ioctls (shared by kernel and user space) */
+/* plantmon_uapi.h: 16 B sample record and flags (shared wire format) */
 #ifndef PLANTMON_UAPI_H
 #define PLANTMON_UAPI_H
 
@@ -23,7 +23,5 @@ struct ps_sample {
 };
 
 _Static_assert(sizeof(struct ps_sample) == 16, "ps_sample must be 16 B");
-
-/* ioctls: TODO (kernel side, defined with the char driver) */
 
 #endif /* PLANTMON_UAPI_H */

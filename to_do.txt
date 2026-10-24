@@ -51,48 +51,9 @@ WHERE THE M2 DOC CONTRADICTS ITSELF: RULINGS (2026-10-24)
 
 BEFORE M3: DECISIONS AND UNBLOCKERS
 ------------------------------------
-Decided by the M2 doc:
-[x] Pin the exact parts and buses (see the confirmed table above).  (changed)
-[x] One plant, one soil probe, one ADC channel. Claims limited to "percent of this pot's
-    range"; no comparing pots with different soil.  (changed)
-[x] Button is in scope (GPIO27). Relay/pump is OPTIONAL and may be dropped if time runs
-    short; the core claim is the reminder, not auto-watering.  (changed)
-[x] Graded mechanisms: D (crash-consistent log, plant-store) and E (supervisor + hardware
-    watchdog).  (changed)
-[x] Supervisor timing: heartbeat 1 Hz, restart after 5 s silence, 15 s hw watchdog, pet
-    every 10 s.  (changed; backoff numbers and give-up rule still open below)
-[x] Species profiles: hand-built table of ~15 common houseplants from extension-service
-    care guides, coarse bands only.  (changed; confirm species_seed.sql has ~15 rows)
-
-[x] Conflict 1: kernel module cut; A, B, F not claimed.  (ruled 2026-10-24)
-[x] LED kept, alongside the dashboard + plantctl.  (ruled 2026-10-24)
-
-Still open:
-[x] LED on GPIO17 (physical pin 11, GND pin 9, ~330 ohm series). plant-ui T1 drives it.
-    Patterns (ruled 2026-10-24):
-      OK                         50 ms blip every 10 s (dark never means fine)
-      NOT_READY                  50 ms blip every 2 s
-      WATER_SOON                 1 s on / 1 s off
-      WATER_NOW                  solid on
-      OVERWATERED, ENV_WARNING   double blip every 3 s ("check the dashboard")
-      SENSOR_FAULT, storage fault, analyzer silent > 150 s   5 Hz fast blink
-      SYNTH/REPLAY data          three quick blips every 30 s on top of the pattern
-[x] Ring vs log record (ruled 2026-10-24): keep the 32 B plog_rec; replace its 16 B
-    ps_sample payload with a 16 B 10 s aggregate:
-      u32 mono_s, u16 boot, u16 soil (0.01 % of range), u16 soil_spread (max-min),
-      s16 temp (0.01 C), u16 rh (0.01 %), u8 flags (SYNTH/REPLAY/TIME_UNSYNCED/
-      soil-invalid/bme-invalid), u8 n (1 Hz reads in the window)
-    Sampler pushes the whole 32 B record into the ring with seq/crc zero; the store
-    stamps seq + magic + crc and appends. 8640 rec/day x 32 B = 276 KB/day.
-    Wall time comes from CLOCK_SYNCED offset markers, not per record.
 [ ] Implement the record change: plantmon_uapi.h (aggregate struct), ring.h (slot type),
     plog.[ch] (append API), and update every ps_sample user in store/ and tests/
     (update the tests to the new record; never weaken them). Plan first.  [Both]  (new)
-[x] CLAUDE.md + DESIGN.md updated to the rulings.  (2026-10-24)
-[ ] Remove kernel/, 99-plantsense.rules, plantsense.conf, the overlay; strip the
-    uapi ioctls. One commit, both agree.  [Both]  (new)
-[x] Pressure is NOT logged: the 16 B aggregate has no room (record ruling).  (ruled 2026-10-24)
-[x] Ownership is claim-on-start: commit the claim, then work (ruling 5).  (ruled 2026-10-24)
 [ ] Answer the 5 open items in the proto.h UDS proposal. The doc makes the UDS link a push
     stream (1/min + events, ~200 B/msg), so rework the proposal from request/reply to
     subscribe/push.  [Both]  (changed)
@@ -113,7 +74,6 @@ Contracts (each needs the other partner's review in the same PR):
     retries, so the sampler creating it is the natural fit).  [Both]  (changed)
 [ ] Set the mq name, depth, and msgsize; fill in system/90-plantmon-mqueue.conf.  [L]
 [ ] schema.sql changes (e.g. relay/button tables) only with both reviewing.  [Both]
-[x] plantmon_uapi.h ioctls: dropped (module cut). The PS_F_* flags may still live there.
 
 Hardware (before anything runs on the Pi):
 [ ] Wire the probe -> ADS1115 (0x48), BME280 (0x76) on a 20 cm cable, button on GPIO27;
@@ -296,4 +256,41 @@ DONE (for reference)
 [x] UDS status proposal in proto.h (awaiting Larry's review; needs the push rework above).
 [x] DESIGN.md / M2 doc first draft: architecture diagram, failure table, constraints,
     eval plan.
-[x] Parts and buses pinned (M2 doc).
+
+Decisions and rulings (moved from BEFORE M3, 2026-10-24):
+[x] Pin the exact parts and buses (see the confirmed table above).  (changed)
+[x] One plant, one soil probe, one ADC channel. Claims limited to "percent of this pot's
+    range"; no comparing pots with different soil.  (changed)
+[x] Button is in scope (GPIO27). Relay/pump is OPTIONAL and may be dropped if time runs
+    short; the core claim is the reminder, not auto-watering.  (changed)
+[x] Graded mechanisms: D (crash-consistent log, plant-store) and E (supervisor + hardware
+    watchdog).  (changed)
+[x] Supervisor timing: heartbeat 1 Hz, restart after 5 s silence, 15 s hw watchdog, pet
+    every 10 s.  (changed; backoff numbers and give-up rule still open in BEFORE M3)
+[x] Species profiles: hand-built table of ~15 common houseplants from extension-service
+    care guides, coarse bands only.  (changed; confirm species_seed.sql has ~15 rows)
+[x] Conflict 1: kernel module cut; A, B, F not claimed.  (ruled 2026-10-24)
+[x] LED kept, alongside the dashboard + plantctl.  (ruled 2026-10-24)
+[x] LED on GPIO17 (physical pin 11, GND pin 9, ~330 ohm series). plant-ui T1 drives it.
+    Patterns (ruled 2026-10-24):
+      OK                         50 ms blip every 10 s (dark never means fine)
+      NOT_READY                  50 ms blip every 2 s
+      WATER_SOON                 1 s on / 1 s off
+      WATER_NOW                  solid on
+      OVERWATERED, ENV_WARNING   double blip every 3 s ("check the dashboard")
+      SENSOR_FAULT, storage fault, analyzer silent > 150 s   5 Hz fast blink
+      SYNTH/REPLAY data          three quick blips every 30 s on top of the pattern
+[x] Ring vs log record (ruled 2026-10-24): keep the 32 B plog_rec; replace its 16 B
+    ps_sample payload with a 16 B 10 s aggregate:
+      u32 mono_s, u16 boot, u16 soil (0.01 % of range), u16 soil_spread (max-min),
+      s16 temp (0.01 C), u16 rh (0.01 %), u8 flags (SYNTH/REPLAY/TIME_UNSYNCED/
+      soil-invalid/bme-invalid), u8 n (1 Hz reads in the window)
+    Sampler pushes the whole 32 B record into the ring with seq/crc zero; the store
+    stamps seq + magic + crc and appends. 8640 rec/day x 32 B = 276 KB/day.
+    Wall time comes from CLOCK_SYNCED offset markers, not per record.
+[x] CLAUDE.md + DESIGN.md updated to the rulings.  (2026-10-24)
+[x] Pressure is NOT logged: the 16 B aggregate has no room (record ruling).  (ruled 2026-10-24)
+[x] Ownership is claim-on-start: commit the claim, then work (ruling 5).  (ruled 2026-10-24)
+[x] plantmon_uapi.h ioctls: dropped (module cut). The PS_F_* flags may still live there.
+[x] Removed kernel/, 99-plantsense.rules, plantsense.conf, the overlay; stripped the
+    uapi ioctl TODO. One commit, both agreed.  (2026-10-24)
