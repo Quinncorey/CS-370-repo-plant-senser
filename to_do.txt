@@ -51,9 +51,6 @@ WHERE THE M2 DOC CONTRADICTS ITSELF: RULINGS (2026-10-24)
 
 BEFORE M3: DECISIONS AND UNBLOCKERS
 ------------------------------------
-[ ] Answer the 5 open items in the proto.h UDS proposal. The doc makes the UDS link a push
-    stream (1/min + events, ~200 B/msg), so rework the proposal from request/reply to
-    subscribe/push.  [Both]  (changed)
 [ ] Analyzer numbers: slope window W, "soon" N hours, watering jump X%, minimum points for
     a forecast.  [L]
 [ ] Supervisor policy: backoff numbers and give-up rule. systemd WatchdogSec is now moot:
@@ -249,7 +246,7 @@ DONE (for reference)
 [x] Tests: test_crc32, test_plog, test_plantdb, crashsim 200, test_heartbeat,
     test_store_hb; make test / asan / memcheck / bench.
 [x] PLAN headers for the kernel, sampler, analyzer, supervisor, ui, plantctl.
-[x] UDS status proposal in proto.h (awaiting Larry's review; needs the push rework above).
+[x] UDS status proposal in proto.h (reworked to subscribe/push 2026-10-24; Larry reviews).
 [x] DESIGN.md / M2 doc first draft: architecture diagram, failure table, constraints,
     eval plan.
 
@@ -294,3 +291,5 @@ Decisions and rulings (moved from BEFORE M3, 2026-10-24):
     plantmon_uapi.h (stdint types); ring slots are plog_rec, 64 slots; plog_append takes
     records and stamps crc/magic/seq. Tests ported (seq in mono_s) + payload round-trip
     test added.  (2026-10-24)
+[x] proto.h UDS proposal reworked to subscribe/push; the 5 open items answered (analyzer
+    decides "soon", ruled LED table, one plant, names in the message, 0.01 units).  (2026-10-24)

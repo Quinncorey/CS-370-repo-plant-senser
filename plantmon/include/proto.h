@@ -1,74 +1,73 @@
 /* proto.h: mq message (8 B) and UDS message formats */
 
 /*
- * PROPOSAL (Quinn, for Larry's review): UDS status messages, analyzer <-> UI.
- * Planning comments only; nothing below is code yet. proto.h is Larry's file
- * and a cross-boundary contract, so Larry accepts or changes this before any
- * struct is written. The mq message (sampler -> analyzer) is untouched and
- * stays Larry's call.
+ * PROPOSAL (Quinn, for Larry's review): UDS status push, analyzer -> UI.
+ * Planning comments only; nothing below is code yet. proto.h is a cross-boundary
+ * contract, so Larry accepts or changes this before any struct is written.
+ * The mq summary (store -> analyzer, 8 B, ruling 3) is a separate item.
  *
  * Transport: SOCK_SEQPACKET (like heartbeat.h) at /run/plantmon/analyzer.sock
  * (/run/plantmon is created by systemd/plantmon.tmpfiles.conf).
- * Units follow plantmon_uapi.h: milli-degrees C, milli-percent.
+ * Units follow the record (plantmon_uapi.h pm_agg): 0.01 % of range, 0.01 C, 0.01 % RH.
  *
- * REQUEST (UI -> analyzer)
- *   field            meaning                                  why
- *   magic            fixed tag, like HB_MAGIC                 reject stray/garbage messages
- *   version          starts at 1                              add fields later without silent mismatch
- *   op               only STATUS for now                      history etc. can come later
- *   plant selector   plant.id from plants.db, or              one LED needs one answer
- *                    0 = "plant that most needs attention"    even with 20+ plants
+ * SUBSCRIBE / PUSH (M2 doc: push stream, 1/min + events, ~200 B/msg)
+ *   - Connecting is subscribing. No request message; the UI never writes.
+ *   - On accept the analyzer pushes one snapshot at once, so a fresh client (or
+ *     plantctl) needn't wait up to a minute.
+ *   - Then: one push per minute (after each model pass), plus one immediately on
+ *     every state change.
+ *   - Clients: plant-ui (stays connected) and plantctl (reads the first push,
+ *     closes). Small fixed client table (e.g. 4); extra connects are closed.
+ *   - The analyzer never blocks on a client: sends are MSG_DONTWAIT, and a client
+ *     whose send fails (EAGAIN or anything else) is dropped and must reconnect.
+ *   - UI side: no push for 150 s (2.5 missed 1/min pushes) -> show FAULT,
+ *     reconnect with backoff (ruled 2026-10-24).
  *
- * REPLY (analyzer -> UI)
+ * PUSH MESSAGE (analyzer -> UI), one plant (M2 doc: one plant, one probe)
  *   field               units                         why
- *   magic + version     as in request                 same checks
- *   result code         OK / NO_SUCH_PLANT /          plantctl prints a clear error
- *                       NOT_READY / BAD_REQUEST
- *   plant id            plant.id                      identifies the plant
- *   plant name          up to 63 chars + NUL          schema limit; for plantctl and screen
+ *   magic + version     fixed tag, version 1          reject garbage; add fields later
+ *                                                     without silent mismatch
+ *   kind                SNAPSHOT / PERIODIC / EVENT   UI can log what triggered the push
+ *   plant name          up to 63 chars + NUL          UI never opens plants.db
  *   species name        up to 63 chars + NUL          e.g. "Boston fern"
- *   state               see STATES below              this is what drives the LED
+ *   state               see STATES below              drives the LED and dashboard
  *   reason              too dry / too wet / temp /    the state alone can't say why
- *                       humidity
- *   soil moisture       milli-percent of calibrated   current reading
- *                       dry..wet range
- *   temperature         milli-degrees C (PS_TEMP)     current reading
- *   humidity            milli-percent RH              current reading
+ *                       humidity / probe / bme /
+ *                       storage
+ *   soil moisture       0.01 % of calibrated range    current (latest aggregate)
+ *   temperature         0.01 C                        current
+ *   humidity            0.01 % RH                     current
  *   time to threshold   seconds; special value =      the project's main output;
  *                       "no forecast"                 "none" after watering / too little data
- *   drying rate         milli-percent per hour,       screen, demo, debugging the model
+ *   drying rate         0.01 % of range per hour,     dashboard, demo, debugging the model
  *                       signed
- *   data age            seconds since newest sample   analyzer alive but sampler dead
- *                       used (analyzer's own clock)   -> UI shows fault
- *   sensors ok          bit per sensor: moisture,     degrade when one sensor fails
- *                       temperature, humidity         (Larry's memo)
- *   flags               PS_F_SYNTH / PS_F_REPLAY /    ps_sample flags are "copied unchanged
- *                       PS_F_TIME_UNSYNCED, OR'd      by every downstream layer"; meets the
- *                       from the samples used         synthesized-data labeling rule
- *   plants needing      count; selector 0 only        plantctl: "3 plants need water"
- *   attention
+ *   data age            seconds since newest          analyzer alive but upstream dead
+ *                       aggregate (analyzer's clock)  -> UI shows fault
+ *   sensors ok          bit per sensor: soil, BME280  degrade when one sensor fails
+ *   faults              bit: storage fault            store EIO reaches the UI honestly
+ *                                                     (source: mq summary, separate item)
+ *   flags               PS_F_SYNTH / PS_F_REPLAY /    meets the synthesized-data labeling
+ *                       PS_F_TIME_UNSYNCED, OR'd      rule; LED adds the SYNTH/REPLAY blips
+ *                       from the aggregates used
+ *   Size: 2 x 64 B names + ~40 B of fields, about 170-200 B (fits the doc's budget).
  *
- * STATES
- *   state          meaning                                    suggested LED
- *   NOT_READY      just booted, not enough data to forecast   DECIDE: fault pattern or its own?
- *   OK             in range, threshold well away              blip every 10 s
+ * STATES (LED patterns ruled 2026-10-24; plant-ui drives GPIO17)
+ *   state          meaning                                    LED
+ *   NOT_READY      just booted, not enough data to forecast   50 ms blip every 2 s
+ *   OK             in range, threshold well away              50 ms blip every 10 s
  *   WATER_SOON     forecast under N hours (plantmon.conf)     1 s on / 1 s off
  *   WATER_NOW      at/below species.moisture_min_pct          solid on
- *   OVERWATERED    above species.moisture_max_pct             DECIDE
- *   ENV_WARNING    temp/humidity outside species range        DECIDE (maybe OK blip + plantctl)
- *   SENSOR_FAULT   sensor missing or data stale               5 Hz fast blink
+ *   OVERWATERED    above species.moisture_max_pct             double blip every 3 s
+ *   ENV_WARNING    temp/humidity outside species range        double blip every 3 s
+ *   SENSOR_FAULT   probe fault, storage fault, or data stale  5 Hz fast blink
+ *   (UI-side: analyzer silent > 150 s also shows the 5 Hz fault blink.)
  *
- *   Selector 0 picks by priority:
- *   SENSOR_FAULT > WATER_NOW > OVERWATERED > WATER_SOON > ENV_WARNING > OK > NOT_READY
- *
- * TO DECIDE (Quinn + Larry)
- *   1. Who decides "soon"? Proposal: the analyzer, N hours in plantmon.conf; the
- *      UI only obeys the state (keeps intelligence out of ui/, per CLAUDE.md).
- *   2. LED patterns for NOT_READY, OVERWATERED, ENV_WARNING. One LED has few
- *      distinct patterns; folding into fault/OK is fine if plantctl explains.
- *   3. One plant or many? Ties to "User: TODO" in CLAUDE.md. Selector 0 works
- *      for both, so this doesn't block.
- *   4. Fixed-size names in the reply (~200 B total) or ids only? Proposal: names,
- *      so the UI never opens plants.db.
- *   5. Keep milli-units like plantmon_uapi.h? Proposal: yes.
+ * DECIDED (2026-10-24, Quinn + Larry)
+ *   1. "Soon" is the analyzer's call: N hours in plantmon.conf. The UI only obeys
+ *      the state, which keeps intelligence out of ui/ (CLAUDE.md).
+ *   2. LED patterns: the ruled table above.
+ *   3. One plant (M2 doc). The plant selector and "plants needing attention" are gone.
+ *   4. Fixed-size names in the message (63 + NUL each), so the UI never opens plants.db.
+ *   5. Units match the record: 0.01 % / 0.01 C / 0.01 % RH (was milli-units), so
+ *      the analyzer passes readings through without conversion.
  */
