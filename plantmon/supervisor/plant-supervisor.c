@@ -26,8 +26,15 @@
  *   SIGCHLD     waitpid(WNOHANG) loop; log the exit status or signal; restart.
  *               RESTART <name> reason=exit status=N | reason=signal sig=N
  *   no beat within 60 s of start counts as a failure (CLAUDE.md heartbeat rule).
- *   backoff     restarts of the same child: 0 s, 1 s, 2 s, 4 s ... capped at 30 s; reset
- *               after 5 min of good health, so a crash loop doesn't spin the CPU.
+ *   backoff     restarts of the same child: 0, 1, 2, 4, 8, 16 s, then capped at 30 s;
+ *               reset after 5 min of good health, so a crash loop doesn't spin the CPU.
+ *               The 0 s first restart keeps eval #4 (restart within 6 s).
+ *   give up     10 failures of one child within 10 min -> log GIVE_UP <name>, then one
+ *               attempt every 10 min (never abandoned: the device runs unattended). The
+ *               other children keep running; the UI already shows a fault when the
+ *               analyzer goes silent or data goes stale. No reboot for child failures:
+ *               a reboot loop adds SD writes and fixes nothing. The hardware watchdog
+ *               only fires if the supervisor itself hangs.
  *
  * Watchdog: open /dev/watchdog, set a 15 s timeout (WDIOC_SETTIMEOUT), write every 10 s
  * from the main loop only. If the loop itself hangs, the petting stops and the board
@@ -40,10 +47,10 @@
  * exit 0.
  * Exit codes: 0 clean, 1 startup failure (can't open the watchdog, can't exec a child).
  *
+ * DECIDED (2026-10-24, Quinn's session; Larry confirms in review): backoff and give-up
+ * as above. Hardware watchdog only; systemd WatchdogSec/sd_notify is not used.
+ *
  * TODO decide:
- *  - backoff numbers and a give-up policy (stop restarting after N failures in M min?
- *    then stop petting the watchdog so a reboot happens?)
- *  - also use systemd WatchdogSec/sd_notify, or rely on the hardware watchdog only?
  *  - binary paths and flags (plantmon.conf) and passing -S/replay mode through to children
  *  - off-Pi testing: run with no /dev/watchdog (-W flag?) so tests and asan runs work
  *

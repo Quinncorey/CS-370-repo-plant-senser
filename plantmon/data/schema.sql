@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS plant (
 	name       TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 63),
 	species_id INTEGER NOT NULL REFERENCES species(id) ON DELETE RESTRICT,
 	location   TEXT,
-	channel    INTEGER UNIQUE CHECK (channel BETWEEN 0 AND 65535),  -- ps_sample.channel; NULL = no sensor
+	channel    INTEGER UNIQUE CHECK (channel BETWEEN 0 AND 65535),  -- ADS1115 input (AIN0-3); NULL = no sensor
 	active     INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
 	added_at   INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))     -- unix seconds
 );

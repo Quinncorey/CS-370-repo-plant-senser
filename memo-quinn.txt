@@ -1,4 +1,11 @@
 # Problem memo -- plant-senser (quinn corey, larry)
+
+> Note added 2026-10-24 (after M1; the memo text below is unchanged). This memo and
+> Larry's name different users. We kept both as example users of one project:
+> Quinn's friend Kiara (here) and Larry's parents (memo-larry.txt). Since M1 the design
+> settled on: one device per pot (Kiara's 20+ plants would need one each); the
+> multi-process split is per stage (sampler, store, analyzer, ui), not per sensor; a
+> LAN dashboard + status LED. Current scope: CLAUDE.md and DESIGN.md.
 ## The user
 My friend Kiara who I don't have an accurate number on the amount of plants she has but I know it's well over 
 20 given she is both a biology major and be insists that having more houseplants makes a better home

@@ -50,10 +50,23 @@
  * Shutdown: relay off FIRST, then stop threads, unlink and close the socket, mq_close,
  * free the windows, hb_close. Exit codes: 0 clean, 1 startup failure, 2 runtime failure.
  *
+ * DECIDED (2026-10-24, Quinn's session; Larry confirms in review). All four live in
+ * plantmon.conf so they can be tuned after the accelerated drying run without a rebuild.
+ * Basis: one aggregate per 10 s; a pot dries ~60 -> 20 % of range over 3-7 days
+ * (~0.3-0.5 % per hour).
+ *  - slope window W = 12 h, or everything since the last watering if that is shorter.
+ *    Capacitive probes drift with day/night temperature; 6 h would read that drift as
+ *    slope, 24 h would make the first forecast after watering too slow.
+ *  - minimum for a forecast: 3 h of data since watering AND >= 80 % of the expected
+ *    aggregates valid (>= 864 of 1080). 3 h is ~1-1.5 % of change, well above the noise
+ *    of a 10 s mean; the 80 % rule keeps a fit from resting on probe-fault gaps.
+ *  - "soon" N = 24 h (a full day's warning). The analyzer decides; the UI only obeys.
+ *  - watering jump X: soil >= 10 percentage points above its minimum over the last
+ *    5 min. Watering adds 20-40 points but soaks in over minutes, so a single-window
+ *    rule would miss slow soaks. A button press still resets the fit at once.
+ *
  * TODO decide (Larry + Quinn):
- *  - slope window W (6 h? 12 h?) and minimum points for a forecast
- *  - "soon" N hours: plantmon.conf (proposal: the analyzer decides, the UI only obeys)
- *  - watering jump threshold X%; relay in scope or not
+ *  - relay in scope or not
  *  - how to measure forecast accuracy for the report (predicted vs actual time to dry)
  *
  * Done when: replay a recorded or synthesized drying curve and the forecast lands within

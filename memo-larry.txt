@@ -1,4 +1,11 @@
 # Problem memo -- plant-senser (larry ornelas, quinn)
+
+> Note added 2026-10-24 (after M1; the memo text below is unchanged). This memo and
+> Quinn's name different users. We kept both as example users of one project:
+> Larry's parents (here) and Quinn's friend Kiara (memo-quinn.txt). Since M1 the design
+> settled on: one device per pot; soil moisture + temperature/humidity fused into a
+> time-to-water forecast; a LAN dashboard + status LED instead of a small screen
+> (screen is stretch); no light sensor. Current scope: CLAUDE.md and DESIGN.md.
 ## The user
 My parents grow a vast array of plants, whether that be decorative flowers like roses or food like jalapeno peppers.
  However, they have lost a few plants due to various different reasons.

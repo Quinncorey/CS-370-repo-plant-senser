@@ -39,11 +39,33 @@ _Static_assert(sizeof(struct pm_gap) == 16, "pm_gap must be 16 B");
 _Static_assert(offsetof(struct pm_gap, flags) == offsetof(struct pm_agg, flags),
 	       "flags must sit at the same offset in both payloads");
 
+/* pm_event.kind */
+#define PM_EV_BUTTON  1u           /* "I watered it" press on GPIO27 (debounced, rate-limited) */
+
+/*
+ * Payload of a PLOG_F_EVENT record. The sampler pushes it into the ring as
+ * soon as the edge arrives (not at the next 10 s window), so it reaches the
+ * analyzer through the log like everything else (ruling 3).
+ */
+struct pm_event {
+	uint64_t ts_ns;        /* GPIO line-event timestamp_ns (CLOCK_MONOTONIC): eval #7 start */
+	uint16_t boot;
+	uint8_t  kind;         /* PM_EV_* */
+	uint8_t  rsvd0;
+	uint16_t rsvd1;
+	uint8_t  flags;        /* PS_F_*: same offset as pm_agg.flags */
+	uint8_t  rsvd2;
+};
+_Static_assert(sizeof(struct pm_event) == 16, "pm_event must be 16 B");
+_Static_assert(offsetof(struct pm_event, flags) == offsetof(struct pm_agg, flags),
+	       "flags must sit at the same offset in every payload");
+
 #define PLOG_REC_SIZE   32u
 #define PLOG_MAGIC      0x504Cu    /* "PL" */
 
-/* plog_rec.flags */
-#define PLOG_F_GAP      0x0001u    /* payload is pm_gap, not pm_agg */
+/* plog_rec.flags: payload kind, at most one set (none = pm_agg) */
+#define PLOG_F_GAP      0x0001u    /* payload is pm_gap */
+#define PLOG_F_EVENT    0x0002u    /* payload is pm_event */
 
 /*
  * One record, both in the shm ring and on disk. The sampler fills flags and
@@ -57,6 +79,7 @@ struct plog_rec {
 	union {
 		struct pm_agg agg;
 		struct pm_gap gap;
+		struct pm_event ev;
 	};
 };
 _Static_assert(sizeof(struct plog_rec) == PLOG_REC_SIZE, "plog_rec must be 32 B");

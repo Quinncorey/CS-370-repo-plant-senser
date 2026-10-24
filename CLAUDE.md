@@ -1,18 +1,26 @@
 # plant-senser: team rules
  
-<!-- TODO: one-line product description once the M1 memo is settled, e.g.
-"Always-on monitor that tells <user> why their <plant/greenhouse> is struggling,
-not just what the soil reading is." -->
+Always-on monitor that tells a plant owner when a pot will need water, and why, from
+the soil reading plus how fast the air is drying it, not from a fixed calendar.
  
 ## Project context
-- User: TODO (memos name different users: Larry's parents, Quinn's friend Kiara; settle one)
+- User: anyone keeping plants alive without checking them daily. Example users (both
+  M1 memos): Quinn's friend Kiara (20+ houseplants) and Larry's parents (flowers and
+  peppers). One device watches one pot (M2 doc).
 - Sensors: soil moisture + temperature/humidity, fused into one time-to-threshold
-  forecast per species. Exact parts/buses: TODO
+  forecast per species. Exact parts/buses (confirmed in the M2 doc):
+  - Soil: Gikfun EK1940 capacitive probe -> ADS1115 ADC, I2C 0x48, polled single-shot
+  - Air: BME280, I2C 0x76 (chip ID 0x60), temp + humidity (pressure not logged)
+  - Bus: /dev/i2c-1 at 100 kHz, stock kernel driver
+  - GPIO: button GPIO27 (input, edge events), LED GPIO17, relay GPIO22 (optional)
+  - Watchdog: /dev/watchdog, 15 s timeout. Storage: microSD, ext4
 - Menu mechanisms (Section 3.2): D storage + E multi-process, and only those.
   Ruled 2026-10-24: no custom kernel module, so A (char driver), B (threaded IRQ)
   and F (shm ring as a graded mechanism) are cut. The sampler uses stock i2c-dev
   (ioctl I2C_RDWR on /dev/i2c-1) and the GPIO chardev; ADS1115 ALERT/RDY is not wired.
-- Target board: TODO (Pi 4 / Pi 5 / Zero 2 W)
+- Target board: Raspberry Pi 5 (decided 2026-10-24). The M2 doc names Pi 4-era
+  drivers (i2c-bcm2835, bcm2835_wdt); the Pi 5 routes I2C and GPIO through RP1, so
+  confirm the real driver names from dmesg on the board before quoting them anywhere.
 ## Architecture (all source lives under plantmon/)
 i2c-dev + GPIO chardev -> sampler/plant-sampler.c -> (shm ring: 32 B 10 s aggregates,
 64 slots) -> store/plant-store.c -> (mqueue, 8 B summary after each append)

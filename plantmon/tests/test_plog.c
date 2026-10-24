@@ -427,7 +427,7 @@ static int test_payload_roundtrip(void)
 	char dir[PATH_MAX];
 	struct plog *log;
 	struct plog_iter *it;
-	struct plog_rec in[2], keep[2], r;
+	struct plog_rec in[3], keep[3], r;
 
 	mkpath(dir, "payload");
 	log = plog_open(dir, 0, NULL);
@@ -439,8 +439,12 @@ static int test_payload_roundtrip(void)
 	in[1] = (struct plog_rec){ .flags = PLOG_F_GAP, .gap = {
 		.mono_s = 123466, .boot = 7, .lost = 70000, .flags = PS_F_SYNTH,
 	} };
+	in[2] = (struct plog_rec){ .flags = PLOG_F_EVENT, .ev = {
+		.ts_ns = 0x0123456789abcdefull, .boot = 7, .kind = PM_EV_BUTTON,
+		.flags = PS_F_REPLAY,
+	} };
 	memcpy(keep, in, sizeof(in));
-	CHECK(plog_append(log, in, 2) == 0);
+	CHECK(plog_append(log, in, 3) == 0);
 	CHECK(memcmp(keep, in, sizeof(in)) == 0);  /* caller's array untouched */
 	CHECK(plog_close(log) == 0);
 
@@ -455,6 +459,10 @@ static int test_payload_roundtrip(void)
 	CHECK(r.seq == 1 && r.flags == PLOG_F_GAP);
 	CHECK(r.gap.mono_s == 123466 && r.gap.boot == 7 && r.gap.lost == 70000 &&
 	      r.gap.flags == PS_F_SYNTH);
+	CHECK(plog_iter_next(it, &r) == 1);
+	CHECK(r.seq == 2 && r.flags == PLOG_F_EVENT);
+	CHECK(r.ev.ts_ns == 0x0123456789abcdefull && r.ev.boot == 7 &&
+	      r.ev.kind == PM_EV_BUTTON && r.ev.flags == PS_F_REPLAY);
 	CHECK(plog_iter_next(it, &r) == 0);
 	plog_iter_close(it);
 	rm_dir(dir);

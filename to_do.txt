@@ -18,7 +18,9 @@ Button         GPIO27, input, edge events (<= ~10/day)             "I watered it
 Relay + pump   GPIO22, output, OPTIONAL, <= 4 sets/day, forced off after 30 s
 Watchdog       bcm2835_wdt, /dev/watchdog, 15 s timeout, supervisor pets every 10 s
 Storage        microSD, ext4
-LED GPIO       NOT in the M2 doc. Still open (see decisions below).
+LED GPIO       GPIO17 (physical pin 11), ~330 ohm series (ruled 2026-10-24).
+Board          Raspberry Pi 5 (decided 2026-10-24). The driver names above (i2c-bcm2835,
+               bcm2835_wdt) are Pi 4-era; confirm the Pi 5 names from dmesg.
 
 
 WHERE THE M2 DOC CONTRADICTS ITSELF: RULINGS (2026-10-24)
@@ -51,33 +53,8 @@ WHERE THE M2 DOC CONTRADICTS ITSELF: RULINGS (2026-10-24)
 
 BEFORE M3: DECISIONS AND UNBLOCKERS
 ------------------------------------
-[ ] Analyzer numbers: slope window W, "soon" N hours, watering jump X%, minimum points for
-    a forecast.  [L]
-[ ] Supervisor policy: backoff numbers and give-up rule. systemd WatchdogSec is now moot:
-    the doc uses the hardware watchdog.  [L]  (changed)
-[ ] Where the sampler gets the calibrated dry/wet values for the range check
-    (plants.db, config file, or calibration table).  [Q+L]  (changed: the doc has the
-    sampler mark the probe invalid on range|flat, so the check lives in the sampler)
-
-Contracts (each needs the other partner's review in the same PR):
-[ ] proto.h: define the mq summary struct (8 B). Sender is now the STORE, receiver the
-    analyzer.  [L], Q reviews  (changed)
-[ ] proto.h: turn the UDS proposal into real subscribe/push structs.  [L], Q reviews  (changed)
-[ ] ring.h: decide who creates and unlinks the ring (the store already attaches and
-    retries, so the sampler creating it is the natural fit). Slot type + 64 slots done.  [Both]
-[ ] Set the mq name, depth, and msgsize; fill in system/90-plantmon-mqueue.conf.  [L]
-[ ] schema.sql changes (e.g. relay/button tables) only with both reviewing.  [Both]
-
-Hardware (before anything runs on the Pi):
-[ ] Wire the probe -> ADS1115 (0x48), BME280 (0x76) on a 20 cm cable, button on GPIO27;
-    relay on GPIO22 only if kept; LED only if kept. Wire with the power off.  [Both]
-[ ] Confirm /dev/i2c-1 shows both addresses (i2cdetect) and keep the output as evidence.  [Both]  (new)
-
-Docs (cheap now, expensive later):
-[ ] CLAUDE.md: fill the "Exact parts/buses" TODO from the confirmed table above, plus the
-    User/Sensors/Board TODOs; restore the names on the ownership columns; remove the
-    duplicated "# other" branch rule.  [Both]
-[ ] Memos: make them describe the same user and project.  [Both]
+(Everything here is done; see DONE. Open follow-up: Larry adds the i2cdetect evidence
+file and the Pi 5 driver names from dmesg.)
 
 
 M3 (Week 10): CHECKPOINT DEMO
@@ -293,3 +270,33 @@ Decisions and rulings (moved from BEFORE M3, 2026-10-24):
     test added.  (2026-10-24)
 [x] proto.h UDS proposal reworked to subscribe/push; the 5 open items answered (analyzer
     decides "soon", ruled LED table, one plant, names in the message, 0.01 units).  (2026-10-24)
+[x] Analyzer numbers (plantmon.conf, Larry confirms): W = 12 h (or since watering);
+    forecast needs 3 h since watering and >= 80 % valid aggregates; "soon" N = 24 h;
+    watering jump = +10 points over the 5 min minimum.  (2026-10-24)
+[x] Supervisor policy (Larry confirms): backoff 0/1/2/4/8/16/30 s, reset after 5 min
+    healthy; 10 failures in 10 min -> GIVE_UP, then one try every 10 min; no reboot for
+    child failures; hardware watchdog only, no systemd WatchdogSec.  (2026-10-24)
+[x] Sampler calibration: plants.db calibration table, read-only at start + SIGHUP.
+    range = outside dry..wet +/- 5 % of span; flat = min == max for 2 windows (20 s);
+    no row -> PS_F_SOIL_INVALID, reason=uncalibrated.  (2026-10-24)
+[x] proto.h mq summary: 8 B doorbell (next_seq low 32, appended count, store_status with
+    PM_STORE_F_IO_FAULT, version); analyzer reads new records from the log.  (2026-10-24)
+[x] proto.h UDS push: real structs (pm_status 160 B, kind/state/reason enums, sensor and
+    fault bits, PM_UDS_PATH, 4 clients, 150 s silence).  (2026-10-24)
+[x] ring.h lifecycle: sampler creates if missing (magic written last), reuses if valid,
+    replaces if wrong layout; store attaches; supervisor unlinks on clean shutdown.
+    RING_MAGIC bumped to "PMR2" for the 32 B slots.  (2026-10-24)
+[x] mq: /plantmon-summary, depth 8, msgsize 8, O_CREAT on both sides, non-blocking send;
+    defaults suffice, so 90-plantmon-mqueue.conf documents why it sets nothing.  (2026-10-24)
+[x] schema.sql: no relay/button tables (plants.db is config only); stale ps_sample comment
+    fixed. Button presses go in the log instead: PLOG_F_EVENT + pm_event (GPIO
+    timestamp_ns for eval #7) in plantmon_uapi.h, covered by test_payload_roundtrip.  (2026-10-24)
+[X] Wire the probe -> ADS1115 (0x48), BME280 (0x76) on a 20 cm cable, button on GPIO27;
+    relay on GPIO22 only if kept; LED only if kept. Wire with the power off.  [L]
+[x] Confirm /dev/i2c-1 shows 0x48 + 0x76 (i2cdetect).  [L]  Marked done 2026-10-24 at
+    Quinn's request while Larry works on it; evidence file still to be added.
+[x] CLAUDE.md: product line; User (both memo users as examples); exact parts/buses;
+    Board = Pi 5 (confirm driver names via dmesg). Ownership names and the duplicate
+    "# other" branch rule were already fixed.  (2026-10-24)
+[x] Memos: dated note on top of each (text unchanged): both users kept as examples of
+    one project, plus what changed since M1.  (2026-10-24)
