@@ -95,27 +95,27 @@ static int append_raw(const char *path, const void *buf, size_t len)
 	return ret;
 }
 
-/* Appends n synthetic samples whose value encodes their seq. */
+/* Appends n synthetic aggregates whose mono_s encodes their seq. */
 static int append_n(struct plog *log, size_t n, uint16_t flags)
 {
-	struct ps_sample s[512];
+	struct plog_rec s[512];
 	uint64_t seq = plog_next_seq(log);
 
 	if (n > 512)
 		return -1;
 	for (size_t i = 0; i < n; i++) {
-		s[i] = (struct ps_sample){
-			.ts_ns = seq + i, .channel = 1, .kind = PS_MOISTURE,
-			.flags = PS_F_SYNTH, .value = (int32_t)(seq + i),
-		};
+		s[i] = (struct plog_rec){ .flags = flags, .agg = {
+			.mono_s = (uint32_t)(seq + i), .soil = 5000, .n = 10,
+			.flags = PS_F_SYNTH,
+		} };
 	}
-	return plog_append(log, s, n, flags);
+	return plog_append(log, s, n);
 }
 
 struct scan {
 	uint64_t n, first, last;
 	int errors;   /* -1 returns */
-	int bad;      /* records whose value != seq or seqs not consecutive */
+	int bad;      /* records whose mono_s != seq or seqs not consecutive */
 };
 
 static void scan_log(const char *dir, uint64_t from, struct scan *sc)
@@ -138,7 +138,7 @@ static void scan_log(const char *dir, uint64_t from, struct scan *sc)
 			sc->first = r.seq;
 		else if (r.seq != sc->last + 1 && sc->errors == 0)
 			sc->bad++;
-		if (r.s.value != (int32_t)r.seq || !(r.s.flags & PS_F_SYNTH))
+		if (r.agg.mono_s != (uint32_t)r.seq || !(r.agg.flags & PS_F_SYNTH))
 			sc->bad++;
 		sc->last = r.seq;
 		sc->n++;
@@ -415,7 +415,55 @@ static int test_flags(void)
 	it = plog_iter_open(dir, 0);
 	REQUIRE(it);
 	CHECK(plog_iter_next(it, &r) == 1);
-	CHECK(r.flags == PLOG_F_GAP && (r.s.flags & PS_F_SYNTH));
+	CHECK(r.flags == PLOG_F_GAP && (r.gap.flags & PS_F_SYNTH));
+	plog_iter_close(it);
+	rm_dir(dir);
+	return 0;
+}
+
+/* Every payload field survives append + iterate; header fields are stamped by plog, not the caller. */
+static int test_payload_roundtrip(void)
+{
+	char dir[PATH_MAX];
+	struct plog *log;
+	struct plog_iter *it;
+	struct plog_rec in[3], keep[3], r;
+
+	mkpath(dir, "payload");
+	log = plog_open(dir, 0, NULL);
+	REQUIRE(log);
+	in[0] = (struct plog_rec){ .crc = 0xdeadbeef, .magic = 0x1234, .seq = 99, .agg = {
+		.mono_s = 123456, .boot = 7, .soil = 6543, .soil_spread = 21,
+		.temp = -512, .rh = 4321, .flags = PS_F_REPLAY | PS_F_BME_INVALID, .n = 9,
+	} };
+	in[1] = (struct plog_rec){ .flags = PLOG_F_GAP, .gap = {
+		.mono_s = 123466, .boot = 7, .lost = 70000, .flags = PS_F_SYNTH,
+	} };
+	in[2] = (struct plog_rec){ .flags = PLOG_F_EVENT, .ev = {
+		.ts_ns = 0x0123456789abcdefull, .boot = 7, .kind = PM_EV_BUTTON,
+		.flags = PS_F_REPLAY,
+	} };
+	memcpy(keep, in, sizeof(in));
+	CHECK(plog_append(log, in, 3) == 0);
+	CHECK(memcmp(keep, in, sizeof(in)) == 0);  /* caller's array untouched */
+	CHECK(plog_close(log) == 0);
+
+	it = plog_iter_open(dir, 0);
+	REQUIRE(it);
+	CHECK(plog_iter_next(it, &r) == 1);
+	CHECK(r.seq == 0 && r.magic == PLOG_MAGIC && r.flags == 0);
+	CHECK(r.agg.mono_s == 123456 && r.agg.boot == 7 && r.agg.soil == 6543 &&
+	      r.agg.soil_spread == 21 && r.agg.temp == -512 && r.agg.rh == 4321 &&
+	      r.agg.flags == (PS_F_REPLAY | PS_F_BME_INVALID) && r.agg.n == 9);
+	CHECK(plog_iter_next(it, &r) == 1);
+	CHECK(r.seq == 1 && r.flags == PLOG_F_GAP);
+	CHECK(r.gap.mono_s == 123466 && r.gap.boot == 7 && r.gap.lost == 70000 &&
+	      r.gap.flags == PS_F_SYNTH);
+	CHECK(plog_iter_next(it, &r) == 1);
+	CHECK(r.seq == 2 && r.flags == PLOG_F_EVENT);
+	CHECK(r.ev.ts_ns == 0x0123456789abcdefull && r.ev.boot == 7 &&
+	      r.ev.kind == PM_EV_BUTTON && r.ev.flags == PS_F_REPLAY);
+	CHECK(plog_iter_next(it, &r) == 0);
 	plog_iter_close(it);
 	rm_dir(dir);
 	return 0;
@@ -440,6 +488,7 @@ int main(void)
 	test_live_tail();
 	test_retention();
 	test_flags();
+	test_payload_roundtrip();
 	rmdir(base);
 	CHECK_DONE("test_plog");
 }

@@ -1,7 +1,8 @@
 /* plant-store.c: T1 appender (CRC32 + seq), T2 flusher (fsync 1/min), T3 heartbeat, crash recovery
  *
  * usage: plant-store [-d dir] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-S]
- *   -S  synthesize samples instead of reading the shm ring (all flagged PS_F_SYNTH)
+ *   -S  synthesize aggregates instead of reading the shm ring (all flagged PS_F_SYNTH;
+ *       one per APPEND_PERIOD_S, i.e. faster than the real 0.1 Hz)
  *
  * Exit codes: 0 clean shutdown on SIGTERM/SIGINT or when the supervisor goes
  * away (heartbeat EPIPE), 1 startup failure, 2 runtime I/O failure.
@@ -55,12 +56,12 @@ static void logmsg(const char *fmt, ...)
 	fputc('\n', stderr);
 }
 
-static uint64_t now_ns(void)
+static uint32_t mono_s(void)
 {
 	struct timespec ts;
 
-	clock_gettime(CLOCK_REALTIME, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t)ts.tv_sec;
 }
 
 /* Sleeps up to secs, waking early if stop is set. */
@@ -102,30 +103,30 @@ static int ring_attach(struct store *st)
 	return 0;
 }
 
-/* One tick of synthetic data: moisture, temperature, humidity on channel 0. */
-static size_t synth_tick(struct ps_sample *buf, uint64_t tick)
+/* One synthetic aggregate: soil drying 80% -> 20% of range, temp/rh on a slow triangle. */
+static void synth_tick(struct plog_rec *rec, uint64_t tick)
 {
-	uint64_t t = now_ns();
-	int32_t tri = (int32_t)(tick % 600) < 300 ? (int32_t)(tick % 600) : 600 - (int32_t)(tick % 600);
+	int tri = (int)(tick % 600) < 300 ? (int)(tick % 600) : 600 - (int)(tick % 600);
 
-	buf[0] = (struct ps_sample){ t, 0, PS_MOISTURE, PS_F_SYNTH, 20000 - (int32_t)(tick % 10000) };
-	buf[1] = (struct ps_sample){ t, 0, PS_TEMP, PS_F_SYNTH, 20000 + tri * 10 };
-	buf[2] = (struct ps_sample){ t, 0, PS_HUMIDITY, PS_F_SYNTH, 45000 - tri * 20 };
-	return 3;
+	*rec = (struct plog_rec){ .agg = {
+		.mono_s = mono_s(), .boot = 0,
+		.soil = (uint16_t)(8000 - tick % 6000), .soil_spread = 20,
+		.temp = (int16_t)(2000 + tri), .rh = (uint16_t)(4500 - tri * 2),
+		.flags = PS_F_SYNTH, .n = 10,
+	} };
 }
 
 static void *appender(void *arg)
 {
 	struct store *st = arg;
-	struct ps_sample buf[BATCH];
+	struct plog_rec buf[BATCH];
 	uint32_t seen_overruns = 0;
 	uint64_t tick = 0;
 
 	while (!atomic_load(&st->stop)) {
 		if (st->synth) {
-			size_t n = synth_tick(buf, tick++);
-
-			if (plog_append(st->log, buf, n, 0) != 0)
+			synth_tick(buf, tick++);
+			if (plog_append(st->log, buf, 1) != 0)
 				goto fail;
 		} else if (!st->ring) {
 			if (ring_attach(st) == 0)
@@ -135,15 +136,16 @@ static void *appender(void *arg)
 			size_t n;
 
 			if (ov != seen_overruns) {
-				struct ps_sample gap = { .ts_ns = now_ns(), .value = (int32_t)(ov - seen_overruns) };
+				struct plog_rec gap = { .flags = PLOG_F_GAP,
+					.gap = { .mono_s = mono_s(), .lost = ov - seen_overruns } };
 
-				logmsg("ring overrun: %" PRIu32 " samples lost", ov - seen_overruns);
-				if (plog_append(st->log, &gap, 1, PLOG_F_GAP) != 0)
+				logmsg("ring overrun: %" PRIu32 " aggregates lost", ov - seen_overruns);
+				if (plog_append(st->log, &gap, 1) != 0)
 					goto fail;
 				seen_overruns = ov;
 			}
 			while ((n = ring_pop_batch(st->ring, buf, BATCH)) > 0)
-				if (plog_append(st->log, buf, n, 0) != 0)
+				if (plog_append(st->log, buf, n) != 0)
 					goto fail;
 		}
 		atomic_fetch_add(&st->progress, 1);

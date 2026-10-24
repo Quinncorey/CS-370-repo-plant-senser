@@ -18,10 +18,18 @@
  *      Also hands each sample to T2 through a small mutex-protected per-channel buffer.
  *  T2  aggregator, every 10 s: per channel and kind, mean + min/max over the window, then
  *      a validity check before anything reaches the analyzer:
- *        stuck at an ADC rail or outside the calibrated dry..wet range -> reason=range
- *        min == max over the whole window                              -> reason=flat
- *      An invalid soil reading is sent marked invalid, not dropped, so the analyzer can
- *      say "probe fault". Log: SENSOR_FAULT soil reason=range|flat value=...
+ *        stuck at an ADC rail, or outside the calibrated dry..wet span
+ *        widened by 5 % of the span on each side                     -> reason=range
+ *        min == max over 2 windows in a row (20 s; one could be luck) -> reason=flat
+ *        no calibration row for the channel                           -> reason=uncalibrated
+ *      An invalid soil reading is sent marked invalid (PS_F_SOIL_INVALID), not dropped,
+ *      so the analyzer can say "probe fault"; the BME280 keeps logging.
+ *      Log: SENSOR_FAULT soil reason=range|flat|uncalibrated value=... (uncalibrated once).
+ *      Calibration (decided 2026-10-24): raw_dry/raw_wet come from the plants.db
+ *      calibration table (plantdb_load_profiles), opened read-only at startup and re-read
+ *      on SIGHUP. Not a config file: the M4 two-point calibration writes that table, and
+ *      two sources could disagree. The sampler must have it because the record stores
+ *      soil as 0.01 % of range.
  *      Why 10 s: smooths 1 Hz ADC noise and keeps mq traffic tiny.
  *  T3  heartbeat: hb_init() in main before threads start, hb_beat() every HB_PERIOD_S.
  *      Only beat while T1 has made progress in the last few seconds (like plant-store's
@@ -39,8 +47,6 @@
  *  - who creates/sizes/unlinks the shm ring: sampler (producer) or store? Check what
  *    plant-store.c already does when it attaches.
  *  - mq name, depth and msgsize (system/90-plantmon-mqueue.conf, Larry drafts).
- *  - calibrated dry/wet values: read from plants.db here, or keep raw and let the
- *    analyzer judge range? (the flat check needs no calibration)
  *  - mq full (analyzer dead): drop the summary (mq_timedsend 0) and count it.
  *
  * Done when: runs under the supervisor with -S, the store logs its samples, the analyzer

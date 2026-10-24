@@ -32,7 +32,7 @@
 
 static void child(const char *dir, unsigned seed)
 {
-	struct ps_sample s[64];
+	struct plog_rec s[64];
 	struct plog *log;
 
 	srand(seed);
@@ -46,11 +46,11 @@ static void child(const char *dir, unsigned seed)
 		size_t n = 1 + (size_t)rand() % 64;
 
 		for (size_t i = 0; i < n; i++)
-			s[i] = (struct ps_sample){
-				.ts_ns = seq + i, .channel = 1, .kind = PS_MOISTURE,
-				.flags = PS_F_SYNTH, .value = (int32_t)(seq + i),
-			};
-		if (plog_append(log, s, n, 0) != 0)
+			s[i] = (struct plog_rec){ .agg = {
+				.mono_s = (uint32_t)(seq + i), .soil = 5000, .n = 10,
+				.flags = PS_F_SYNTH,
+			} };
+		if (plog_append(log, s, n) != 0)
 			_exit(4);
 		if (iter % 16 == 0 && plog_sync(log) != 0)
 			_exit(5);
@@ -85,7 +85,7 @@ static uint64_t verify_from(const char *dir, uint64_t from)
 	if (!it)
 		return UINT64_MAX;
 	while ((rc = plog_iter_next(it, &r)) == 1) {
-		if (r.seq != want || r.s.value != (int32_t)r.seq || !(r.s.flags & PS_F_SYNTH)) {
+		if (r.seq != want || r.agg.mono_s != (uint32_t)r.seq || !(r.agg.flags & PS_F_SYNTH)) {
 			fprintf(stderr, "crashsim: bad record seq %" PRIu64 " (want %" PRIu64 ")\n", r.seq, want);
 			rc = -1;
 			break;

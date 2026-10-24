@@ -343,7 +343,7 @@ static int roll(struct plog *log)
 	return 0;
 }
 
-int plog_append(struct plog *log, const struct ps_sample *s, size_t n, uint16_t flags)
+int plog_append(struct plog *log, const struct plog_rec *recs, size_t n)
 {
 	int ret = 0;
 
@@ -360,10 +360,9 @@ int plog_append(struct plog *log, const struct ps_sample *s, size_t n, uint16_t 
 		for (size_t i = 0; i < k; i++) {
 			struct plog_rec *r = &log->buf[i];
 
+			*r = recs[i];
 			r->magic = PLOG_MAGIC;
-			r->flags = flags;
 			r->seq = log->next_seq + i;
-			r->s = s[i];
 			rec_seal(r);
 		}
 		if (pwrite_all(log->fd, log->buf, len, (off_t)log->seg_off) != 0) {
@@ -376,7 +375,7 @@ int plog_append(struct plog *log, const struct ps_sample *s, size_t n, uint16_t 
 		}
 		log->seg_off += len;
 		log->next_seq += k;
-		s += k;
+		recs += k;
 		n -= k;
 	}
 	pthread_mutex_unlock(&log->mu);

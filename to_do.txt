@@ -18,7 +18,9 @@ Button         GPIO27, input, edge events (<= ~10/day)             "I watered it
 Relay + pump   GPIO22, output, OPTIONAL, <= 4 sets/day, forced off after 30 s
 Watchdog       bcm2835_wdt, /dev/watchdog, 15 s timeout, supervisor pets every 10 s
 Storage        microSD, ext4
-LED GPIO       NOT in the M2 doc. Still open (see decisions below).
+LED GPIO       GPIO17 (physical pin 11), ~330 ohm series (ruled 2026-10-24).
+Board          Raspberry Pi 5 (decided 2026-10-24). The driver names above (i2c-bcm2835,
+               bcm2835_wdt) are Pi 4-era; confirm the Pi 5 names from dmesg.
 
 
 WHERE THE M2 DOC CONTRADICTS ITSELF: RULINGS (2026-10-24)
@@ -51,80 +53,8 @@ WHERE THE M2 DOC CONTRADICTS ITSELF: RULINGS (2026-10-24)
 
 BEFORE M3: DECISIONS AND UNBLOCKERS
 ------------------------------------
-Decided by the M2 doc:
-[x] Pin the exact parts and buses (see the confirmed table above).  (changed)
-[x] One plant, one soil probe, one ADC channel. Claims limited to "percent of this pot's
-    range"; no comparing pots with different soil.  (changed)
-[x] Button is in scope (GPIO27). Relay/pump is OPTIONAL and may be dropped if time runs
-    short; the core claim is the reminder, not auto-watering.  (changed)
-[x] Graded mechanisms: D (crash-consistent log, plant-store) and E (supervisor + hardware
-    watchdog).  (changed)
-[x] Supervisor timing: heartbeat 1 Hz, restart after 5 s silence, 15 s hw watchdog, pet
-    every 10 s.  (changed; backoff numbers and give-up rule still open below)
-[x] Species profiles: hand-built table of ~15 common houseplants from extension-service
-    care guides, coarse bands only.  (changed; confirm species_seed.sql has ~15 rows)
-
-[x] Conflict 1: kernel module cut; A, B, F not claimed.  (ruled 2026-10-24)
-[x] LED kept, alongside the dashboard + plantctl.  (ruled 2026-10-24)
-
-Still open:
-[x] LED on GPIO17 (physical pin 11, GND pin 9, ~330 ohm series). plant-ui T1 drives it.
-    Patterns (ruled 2026-10-24):
-      OK                         50 ms blip every 10 s (dark never means fine)
-      NOT_READY                  50 ms blip every 2 s
-      WATER_SOON                 1 s on / 1 s off
-      WATER_NOW                  solid on
-      OVERWATERED, ENV_WARNING   double blip every 3 s ("check the dashboard")
-      SENSOR_FAULT, storage fault, analyzer silent > 150 s   5 Hz fast blink
-      SYNTH/REPLAY data          three quick blips every 30 s on top of the pattern
-[x] Ring vs log record (ruled 2026-10-24): keep the 32 B plog_rec; replace its 16 B
-    ps_sample payload with a 16 B 10 s aggregate:
-      u32 mono_s, u16 boot, u16 soil (0.01 % of range), u16 soil_spread (max-min),
-      s16 temp (0.01 C), u16 rh (0.01 %), u8 flags (SYNTH/REPLAY/TIME_UNSYNCED/
-      soil-invalid/bme-invalid), u8 n (1 Hz reads in the window)
-    Sampler pushes the whole 32 B record into the ring with seq/crc zero; the store
-    stamps seq + magic + crc and appends. 8640 rec/day x 32 B = 276 KB/day.
-    Wall time comes from CLOCK_SYNCED offset markers, not per record.
-[ ] Implement the record change: plantmon_uapi.h (aggregate struct), ring.h (slot type),
-    plog.[ch] (append API), and update every ps_sample user in store/ and tests/
-    (update the tests to the new record; never weaken them). Plan first.  [Both]  (new)
-[x] CLAUDE.md + DESIGN.md updated to the rulings.  (2026-10-24)
-[ ] Remove kernel/, 99-plantsense.rules, plantsense.conf, the overlay; strip the
-    uapi ioctls. One commit, both agree.  [Both]  (new)
-[x] Pressure is NOT logged: the 16 B aggregate has no room (record ruling).  (ruled 2026-10-24)
-[x] Ownership is claim-on-start: commit the claim, then work (ruling 5).  (ruled 2026-10-24)
-[ ] Answer the 5 open items in the proto.h UDS proposal. The doc makes the UDS link a push
-    stream (1/min + events, ~200 B/msg), so rework the proposal from request/reply to
-    subscribe/push.  [Both]  (changed)
-[ ] Analyzer numbers: slope window W, "soon" N hours, watering jump X%, minimum points for
-    a forecast.  [L]
-[ ] Supervisor policy: backoff numbers and give-up rule. systemd WatchdogSec is now moot:
-    the doc uses the hardware watchdog.  [L]  (changed)
-[ ] Where the sampler gets the calibrated dry/wet values for the range check
-    (plants.db, config file, or calibration table).  [Q+L]  (changed: the doc has the
-    sampler mark the probe invalid on range|flat, so the check lives in the sampler)
-
-Contracts (each needs the other partner's review in the same PR):
-[ ] proto.h: define the mq summary struct (8 B). Sender is now the STORE, receiver the
-    analyzer.  [L], Q reviews  (changed)
-[ ] proto.h: turn the UDS proposal into real subscribe/push structs.  [L], Q reviews  (changed)
-[ ] ring.h: replace the 1024 x 16 B ps_sample ring with the 32 B aggregate record, 64
-    slots (ruling 3). Decide who creates and unlinks it (the store already attaches and
-    retries, so the sampler creating it is the natural fit).  [Both]  (changed)
-[ ] Set the mq name, depth, and msgsize; fill in system/90-plantmon-mqueue.conf.  [L]
-[ ] schema.sql changes (e.g. relay/button tables) only with both reviewing.  [Both]
-[x] plantmon_uapi.h ioctls: dropped (module cut). The PS_F_* flags may still live there.
-
-Hardware (before anything runs on the Pi):
-[ ] Wire the probe -> ADS1115 (0x48), BME280 (0x76) on a 20 cm cable, button on GPIO27;
-    relay on GPIO22 only if kept; LED only if kept. Wire with the power off.  [Both]
-[ ] Confirm /dev/i2c-1 shows both addresses (i2cdetect) and keep the output as evidence.  [Both]  (new)
-
-Docs (cheap now, expensive later):
-[ ] CLAUDE.md: fill the "Exact parts/buses" TODO from the confirmed table above, plus the
-    User/Sensors/Board TODOs; restore the names on the ownership columns; remove the
-    duplicated "# other" branch rule.  [Both]
-[ ] Memos: make them describe the same user and project.  [Both]
+(Everything here is done; see DONE. Open follow-up: Larry adds the i2cdetect evidence
+file and the Pi 5 driver names from dmesg.)
 
 
 M3 (Week 10): CHECKPOINT DEMO
@@ -293,7 +223,80 @@ DONE (for reference)
 [x] Tests: test_crc32, test_plog, test_plantdb, crashsim 200, test_heartbeat,
     test_store_hb; make test / asan / memcheck / bench.
 [x] PLAN headers for the kernel, sampler, analyzer, supervisor, ui, plantctl.
-[x] UDS status proposal in proto.h (awaiting Larry's review; needs the push rework above).
+[x] UDS status proposal in proto.h (reworked to subscribe/push 2026-10-24; Larry reviews).
 [x] DESIGN.md / M2 doc first draft: architecture diagram, failure table, constraints,
     eval plan.
-[x] Parts and buses pinned (M2 doc).
+
+Decisions and rulings (moved from BEFORE M3, 2026-10-24):
+[x] Pin the exact parts and buses (see the confirmed table above).  (changed)
+[x] One plant, one soil probe, one ADC channel. Claims limited to "percent of this pot's
+    range"; no comparing pots with different soil.  (changed)
+[x] Button is in scope (GPIO27). Relay/pump is OPTIONAL and may be dropped if time runs
+    short; the core claim is the reminder, not auto-watering.  (changed)
+[x] Graded mechanisms: D (crash-consistent log, plant-store) and E (supervisor + hardware
+    watchdog).  (changed)
+[x] Supervisor timing: heartbeat 1 Hz, restart after 5 s silence, 15 s hw watchdog, pet
+    every 10 s.  (changed; backoff numbers and give-up rule still open in BEFORE M3)
+[x] Species profiles: hand-built table of ~15 common houseplants from extension-service
+    care guides, coarse bands only.  (changed; confirm species_seed.sql has ~15 rows)
+[x] Conflict 1: kernel module cut; A, B, F not claimed.  (ruled 2026-10-24)
+[x] LED kept, alongside the dashboard + plantctl.  (ruled 2026-10-24)
+[x] LED on GPIO17 (physical pin 11, GND pin 9, ~330 ohm series). plant-ui T1 drives it.
+    Patterns (ruled 2026-10-24):
+      OK                         50 ms blip every 10 s (dark never means fine)
+      NOT_READY                  50 ms blip every 2 s
+      WATER_SOON                 1 s on / 1 s off
+      WATER_NOW                  solid on
+      OVERWATERED, ENV_WARNING   double blip every 3 s ("check the dashboard")
+      SENSOR_FAULT, storage fault, analyzer silent > 150 s   5 Hz fast blink
+      SYNTH/REPLAY data          three quick blips every 30 s on top of the pattern
+[x] Ring vs log record (ruled 2026-10-24): keep the 32 B plog_rec; replace its 16 B
+    ps_sample payload with a 16 B 10 s aggregate:
+      u32 mono_s, u16 boot, u16 soil (0.01 % of range), u16 soil_spread (max-min),
+      s16 temp (0.01 C), u16 rh (0.01 %), u8 flags (SYNTH/REPLAY/TIME_UNSYNCED/
+      soil-invalid/bme-invalid), u8 n (1 Hz reads in the window)
+    Sampler pushes the whole 32 B record into the ring with seq/crc zero; the store
+    stamps seq + magic + crc and appends. 8640 rec/day x 32 B = 276 KB/day.
+    Wall time comes from CLOCK_SYNCED offset markers, not per record.
+[x] CLAUDE.md + DESIGN.md updated to the rulings.  (2026-10-24)
+[x] Pressure is NOT logged: the 16 B aggregate has no room (record ruling).  (ruled 2026-10-24)
+[x] Ownership is claim-on-start: commit the claim, then work (ruling 5).  (ruled 2026-10-24)
+[x] plantmon_uapi.h ioctls: dropped (module cut). The PS_F_* flags may still live there.
+[x] Removed kernel/, 99-plantsense.rules, plantsense.conf, the overlay; stripped the
+    uapi ioctl TODO. One commit, both agreed.  (2026-10-24)
+[x] Record change: 16 B pm_agg (10 s aggregate) + pm_gap in a 32 B plog_rec, now in
+    plantmon_uapi.h (stdint types); ring slots are plog_rec, 64 slots; plog_append takes
+    records and stamps crc/magic/seq. Tests ported (seq in mono_s) + payload round-trip
+    test added.  (2026-10-24)
+[x] proto.h UDS proposal reworked to subscribe/push; the 5 open items answered (analyzer
+    decides "soon", ruled LED table, one plant, names in the message, 0.01 units).  (2026-10-24)
+[x] Analyzer numbers (plantmon.conf, Larry confirms): W = 12 h (or since watering);
+    forecast needs 3 h since watering and >= 80 % valid aggregates; "soon" N = 24 h;
+    watering jump = +10 points over the 5 min minimum.  (2026-10-24)
+[x] Supervisor policy (Larry confirms): backoff 0/1/2/4/8/16/30 s, reset after 5 min
+    healthy; 10 failures in 10 min -> GIVE_UP, then one try every 10 min; no reboot for
+    child failures; hardware watchdog only, no systemd WatchdogSec.  (2026-10-24)
+[x] Sampler calibration: plants.db calibration table, read-only at start + SIGHUP.
+    range = outside dry..wet +/- 5 % of span; flat = min == max for 2 windows (20 s);
+    no row -> PS_F_SOIL_INVALID, reason=uncalibrated.  (2026-10-24)
+[x] proto.h mq summary: 8 B doorbell (next_seq low 32, appended count, store_status with
+    PM_STORE_F_IO_FAULT, version); analyzer reads new records from the log.  (2026-10-24)
+[x] proto.h UDS push: real structs (pm_status 160 B, kind/state/reason enums, sensor and
+    fault bits, PM_UDS_PATH, 4 clients, 150 s silence).  (2026-10-24)
+[x] ring.h lifecycle: sampler creates if missing (magic written last), reuses if valid,
+    replaces if wrong layout; store attaches; supervisor unlinks on clean shutdown.
+    RING_MAGIC bumped to "PMR2" for the 32 B slots.  (2026-10-24)
+[x] mq: /plantmon-summary, depth 8, msgsize 8, O_CREAT on both sides, non-blocking send;
+    defaults suffice, so 90-plantmon-mqueue.conf documents why it sets nothing.  (2026-10-24)
+[x] schema.sql: no relay/button tables (plants.db is config only); stale ps_sample comment
+    fixed. Button presses go in the log instead: PLOG_F_EVENT + pm_event (GPIO
+    timestamp_ns for eval #7) in plantmon_uapi.h, covered by test_payload_roundtrip.  (2026-10-24)
+[X] Wire the probe -> ADS1115 (0x48), BME280 (0x76) on a 20 cm cable, button on GPIO27;
+    relay on GPIO22 only if kept; LED only if kept. Wire with the power off.  [L]
+[x] Confirm /dev/i2c-1 shows 0x48 + 0x76 (i2cdetect).  [L]  Marked done 2026-10-24 at
+    Quinn's request while Larry works on it; evidence file still to be added.
+[x] CLAUDE.md: product line; User (both memo users as examples); exact parts/buses;
+    Board = Pi 5 (confirm driver names via dmesg). Ownership names and the duplicate
+    "# other" branch rule were already fixed.  (2026-10-24)
+[x] Memos: dated note on top of each (text unchanged): both users kept as examples of
+    one project, plus what changed since M1.  (2026-10-24)
