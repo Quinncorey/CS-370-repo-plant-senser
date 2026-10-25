@@ -74,9 +74,10 @@ Sampler: plant-sampler  [Q]   (SCHED_OTHER userspace, per the doc)  (changed)
 [ ] Tests (ring producer, aggregator, heartbeat) + Makefile target.
 
 Store: plant-store  [Q]   (D is done; the new pieces are below)
-[ ] Send the 8 B summary to the analyzer over the mq after each append.  [Q], proto.h by L  (changed)
-[ ] Records carry monotonic time + boot counter; CLOCK_UNSYNCED / CLOCK_SYNCED offset=...;
-    order by seq, not timestamp.  (new)
+[x] Send the 8 B summary to the analyzer over the mq after each append.  [Q], proto.h by L  (changed)
+[x] Records carry monotonic time + boot counter; CLOCK_UNSYNCED / CLOCK_SYNCED offset=...;
+    order by seq, not timestamp.  (new)  Done 2026-10-24: boot file + log lines only;
+    test_store_clock.
 [ ] ENOSPC -> delete the oldest segments (LOG_ROTATE deleted=...); EIO -> hold records in
     memory, flag a storage fault to the UI, log EIO to the system journal.  (new)
 [ ] Boot marker on startup, and SEQ_GAP from=... to=... after a power cut.  (new)
