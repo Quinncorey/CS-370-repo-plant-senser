@@ -55,12 +55,12 @@ Both partners must be able to explain every subsystem.
 they start it. To take one: add it under your name below, commit
 "M<n>: claim <subsystem>", then start work. The claimer is the default expert.
 
-**Quinn Corey**: (no claims yet)
+**Quinn Corey**
+- storage (mechanism D): plantmon/store/, plantmon/include/crc32.[ch]
 **Larry Ornelas**: (no claims yet)
 
 **Unclaimed subsystems**
 - capture: plantmon/sampler/
-- storage (mechanism D): plantmon/store/, plantmon/include/crc32.[ch]
 - ring: plantmon/include/ring.h
 - data: plantmon/data/ (schema.sql, species_seed.sql)
 - analysis: plantmon/analyzer/, plantmon/include/proto.h
