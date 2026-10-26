@@ -345,7 +345,7 @@ static int roll(struct plog *log)
 
 int plog_append(struct plog *log, const struct plog_rec *recs, size_t n)
 {
-	int ret = 0;
+	int ret = 0, err = 0;
 
 	pthread_mutex_lock(&log->mu);
 	while (n) {
@@ -354,6 +354,7 @@ int plog_append(struct plog *log, const struct plog_rec *recs, size_t n)
 
 		if (log->seg_off >= log->seg_bytes && roll(log) != 0 &&
 		    log->seg_off >= 2 * (uint64_t)log->seg_bytes) {
+			err = errno;
 			ret = -1;  /* roll keeps failing; refuse to grow without bound */
 			break;
 		}
@@ -366,6 +367,7 @@ int plog_append(struct plog *log, const struct plog_rec *recs, size_t n)
 			rec_seal(r);
 		}
 		if (pwrite_all(log->fd, log->buf, len, (off_t)log->seg_off) != 0) {
+			err = errno;
 			warn_errno("pwrite", NULL);
 			/* Drop any partial record so the next append stays aligned. */
 			if (ftruncate(log->fd, (off_t)log->seg_off) != 0)
@@ -379,6 +381,8 @@ int plog_append(struct plog *log, const struct plog_rec *recs, size_t n)
 		n -= k;
 	}
 	pthread_mutex_unlock(&log->mu);
+	if (ret)
+		errno = err;  /* the caller tells ENOSPC from EIO */
 	return ret;
 }
 
@@ -453,6 +457,38 @@ out:
 	free(firsts);
 	free(sizes);
 	free(mtimes);
+	return ret;
+}
+
+int plog_drop_oldest(struct plog *log, uint64_t *first)
+{
+	uint64_t *firsts = NULL;
+	size_t nseg = 0;
+	char name[SEG_NAME_LEN + 1];
+	int ret = -1;
+
+	pthread_mutex_lock(&log->mu);
+	if (list_segments(log->dirfd, &firsts, &nseg) != 0)
+		goto out;
+	if (nseg == 0 || firsts[0] == log->seg_first) {
+		ret = 1;  /* only the active segment is left */
+		goto out;
+	}
+	seg_name(name, firsts[0]);
+	if (unlinkat(log->dirfd, name, 0) != 0) {
+		warn_errno("unlink", name);
+		goto out;
+	}
+	*first = firsts[0];
+	/* Not durable until the dir is synced; treat that as a fault, not a rotation. */
+	if (fsync(log->dirfd) != 0) {
+		warn_errno("fsync dir after drop", name);
+		goto out;
+	}
+	ret = 0;
+out:
+	pthread_mutex_unlock(&log->mu);
+	free(firsts);
 	return ret;
 }
 

@@ -1,7 +1,8 @@
 /* plant-store.c: T1 appender (CRC32 + seq), T2 flusher (fsync 1/min), T3 heartbeat, crash recovery
  *
  * usage: plant-store [-d dir] [-q mq_name] [-B boot_id_path] [-C clock_file] [-i sync_s]
- *                    [-b seg_bytes] [-m max_bytes] [-a max_days] [-S]
+ *                    [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-S]
+ *   -H  records held in memory during a storage fault (default 360 = 1 h, max 2160)
  *   -q  summary queue name (default PM_MQ_NAME); tests pass a private one
  *   -B  file holding the kernel boot_id (default BOOT_ID_PATH); tests fake reboots with it
  *   -C  test only: read the clock sync state ("0"/"1") from this file instead of adjtimex
@@ -14,12 +15,26 @@
  * restarts each boot. Wall time is mono_s + the offset from the last
  * "CLOCK_SYNCED offset=<s> boot=<n>" line for that boot.
  *
- * After each append T1 sends one 8 B pm_mq_summary (proto.h). Any send failure,
- * full queue included, exits 2: the records are already in the log and the
- * analyzer catches up from its own cursor after the restart.
+ * After each append T1 sends one 8 B pm_mq_summary (proto.h). Outside a storage
+ * fault any send failure, full queue included, exits 2: the records are already
+ * in the log and the analyzer catches up from its own cursor after the restart.
+ *
+ * Storage faults (DESIGN.md failure table):
+ *   ENOSPC  delete the oldest sealed segment and retry (LOG_ROTATE deleted=1
+ *           first_seq=<n> reason=enospc); with only the active segment left,
+ *           treat it like EIO.
+ *   EIO/EROFS on write  hold up to -H records in memory (stamped on arrival),
+ *           set PM_STORE_F_IO_FAULT in every summary, retry every 10 s, drain
+ *           oldest-first, then one GAP record for anything the full hold dropped.
+ *           STORAGE_FAULT / STORAGE_HOLD_FULL / STORAGE_RECOVERED go to stderr and
+ *           the system journal. A failed send during a fault is only logged.
+ *   fdatasync failure  flag, journal (STORAGE_FAULT op=fdatasync), exit 2: a
+ *           retried fsync can't be trusted, and plog_open's CRC scan finds what
+ *           really reached the disk.
  *
  * Exit codes: 0 clean shutdown on SIGTERM/SIGINT or when the supervisor goes
- * away (heartbeat EPIPE), 1 startup failure, 2 runtime I/O failure.
+ * away (heartbeat EPIPE), 1 startup failure, 2 runtime I/O failure (not a write
+ * EIO/ENOSPC, which the store rides out).
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -36,6 +51,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/timex.h>
+#include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -52,6 +68,12 @@
 #define BOOT_FILE       "boot"
 #define BOOT_TMP        "boot.tmp"
 #define BOOT_ID_MAX     64  /* kernel gives a 36-char UUID; room for a test's fake id */
+#define HOLD_DEFAULT    360   /* -H: 1 h of 10 s aggregates */
+#define HOLD_MAX        2160  /* 6 h, 69 KB, static */
+#define HOLD_RETRY_S    10    /* drain attempt interval during a fault */
+#define FAULT_REPEAT_S  60    /* STORAGE_FAULT line + doorbell while still down */
+
+static struct plog_rec hold_buf[HOLD_MAX];  /* appender only */
 
 struct store {
 	struct plog *log;
@@ -62,6 +84,12 @@ struct store {
 	mqd_t mq;              /* summary queue to the analyzer, write-only, non-blocking */
 	struct pm_ring *ring;  /* NULL until attached (or in synth mode) */
 	int synth;
+	atomic_int fault_err;  /* errno of the current storage fault, 0 = none; flusher reads it */
+	size_t hold_cap, held; /* hold_buf[0..held) are stamped, oldest first */
+	uint32_t hold_dropped; /* records lost because the hold was full */
+	uint32_t fault_since, fault_logged, retry_at;  /* mono_s */
+	int hold_full_logged;
+	atomic_int sync_failed;  /* flusher: fdatasync failed, exit 2 pending; flags the doorbell only */
 	unsigned sync_s;
 	uint64_t max_bytes, max_age_s;
 	atomic_int stop;
@@ -160,19 +188,24 @@ bad:
 	return (mqd_t)-1;
 }
 
-/* One pm_mq_summary per successful append. -1 on any send failure (caller exits 2). */
+/*
+ * One pm_mq_summary per successful append (n = 0: fault state change only).
+ * -1 on a send failure outside a storage fault (caller exits 2); during one it
+ * is only logged, since exiting would throw the hold away.
+ */
 static int doorbell(struct store *st, size_t n)
 {
+	int faulted = atomic_load(&st->fault_err) || atomic_load(&st->sync_failed);
 	struct pm_mq_summary m = {
 		.next_seq_lo = (uint32_t)plog_next_seq(st->log),
 		.appended = (uint16_t)n,   /* n <= BATCH (256) */
-		.store_status = 0,         /* PM_STORE_F_IO_FAULT comes with the EIO item */
+		.store_status = faulted ? PM_STORE_F_IO_FAULT : 0,
 		.version = PM_MQ_VERSION,
 	};
 
 	if (mq_send(st->mq, (const char *)&m, sizeof(m), 0) != 0) {
 		logmsg("mq_send: %s", strerror(errno));
-		return -1;
+		return faulted ? 0 : -1;
 	}
 	return 0;
 }
@@ -280,13 +313,168 @@ static void stamp(const struct store *st, struct plog_rec *recs, size_t n)
 	}
 }
 
-/* stamp + append + doorbell. -1 on any failure (caller exits 2). */
-static int append(struct store *st, struct plog_rec *recs, size_t n)
+/* LOG_ROTATE / STORAGE_* lines: stderr and the system journal, since the log dir may be what broke. */
+static void journal(const struct store *st, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+
+static void journal(const struct store *st, const char *fmt, ...)
 {
-	stamp(st, recs, n);
-	if (plog_append(st->log, recs, n) != 0)
+	char line[256];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	logmsg("%s%s", line, st->synth ? " [SYNTH]" : "");
+	syslog(LOG_ERR, "%s%s", line, st->synth ? " [SYNTH]" : "");
+}
+
+/* Errors the store rides out by holding records; anything else exits 2. */
+static int is_storage_fault(int e)
+{
+	return e == EIO || e == EROFS || e == ENOSPC;
+}
+
+/*
+ * plog_append, rotating out of ENOSPC: drops the oldest sealed segment and
+ * retries until the write lands or nothing sealed is left. n <= BATCH is one
+ * write in plog, so a failed attempt wrote nothing. 0 ok, else -1 with errno.
+ */
+static int write_recs(struct store *st, const struct plog_rec *recs, size_t n)
+{
+	uint64_t first = 0;
+	int r;
+
+	while (plog_append(st->log, recs, n) != 0) {
+		if (errno != ENOSPC)
+			return -1;
+		r = plog_drop_oldest(st->log, &first);
+		if (r == 1) {
+			journal(st, "LOG_ROTATE deleted=0 reason=enospc (only the active segment is left)");
+		} else if (r < 0) {
+			journal(st, "LOG_ROTATE failed first_seq=%" PRIu64 " reason=enospc", first);
+		} else {
+			journal(st, "LOG_ROTATE deleted=1 first_seq=%" PRIu64 " reason=enospc", first);
+			continue;
+		}
+		errno = ENOSPC;  /* journal()/plog may have clobbered it */
 		return -1;
+	}
+	return 0;
+}
+
+/* write + doorbell, no stamping. 0 ok, 1 storage fault (nothing written), -1 exit 2. */
+static int commit(struct store *st, const struct plog_rec *recs, size_t n)
+{
+	if (write_recs(st, recs, n) != 0) {
+		if (is_storage_fault(errno)) {
+			atomic_store(&st->fault_err, errno);
+			return 1;
+		}
+		logmsg("append: %s", strerror(errno));
+		return -1;
+	}
 	return doorbell(st, n);
+}
+
+static const char *err_name(int e)
+{
+	return e == EIO ? "EIO" : e == EROFS ? "EROFS" : e == ENOSPC ? "ENOSPC" : "other";
+}
+
+/* First failure: log it, tell the analyzer. commit() already set fault_err. */
+static void fault_enter(struct store *st)
+{
+	st->fault_since = st->fault_logged = st->retry_at = mono_s();
+	journal(st, "STORAGE_FAULT err=%s held=%zu", err_name(atomic_load(&st->fault_err)), st->held);
+	doorbell(st, 0);  /* can't fail fatally now */
+}
+
+/* Copies what fits; the rest is counted for one GAP record on recovery. */
+static void hold_add(struct store *st, const struct plog_rec *recs, size_t n)
+{
+	size_t k = st->hold_cap - st->held < n ? st->hold_cap - st->held : n;
+
+	memcpy(hold_buf + st->held, recs, k * sizeof(*recs));
+	st->held += k;
+	st->hold_dropped += (uint32_t)(n - k);
+	if (st->held == st->hold_cap && !st->hold_full_logged) {
+		journal(st, "STORAGE_HOLD_FULL cap=%zu; newer records are dropped and counted", st->hold_cap);
+		st->hold_full_logged = 1;
+	}
+}
+
+/* New records in: stamped once, here, then written or held. 0 ok, -1 exit 2. */
+static int take(struct store *st, struct plog_rec *recs, size_t n)
+{
+	int r;
+
+	stamp(st, recs, n);
+	if (!atomic_load(&st->fault_err)) {
+		r = commit(st, recs, n);
+		if (r <= 0)
+			return r;
+		fault_enter(st);
+	}
+	hold_add(st, recs, n);
+	return 0;
+}
+
+/* Writes the hold oldest-first, then the GAP for drops, then clears the fault. 0 ok or still down, -1 exit 2. */
+static int drain(struct store *st)
+{
+	size_t total = st->held;
+	int r;
+
+	while (st->held) {
+		size_t k = st->held < BATCH ? st->held : BATCH;
+
+		r = commit(st, hold_buf, k);
+		if (r != 0)
+			return r < 0 ? -1 : 0;  /* 1: still faulted, keep everything */
+		memmove(hold_buf, hold_buf + k, (st->held - k) * sizeof(*hold_buf));
+		st->held -= k;
+	}
+	if (st->hold_dropped) {
+		struct plog_rec gap = { .flags = PLOG_F_GAP, .gap = { .mono_s = mono_s(),
+			.lost = st->hold_dropped, .flags = st->synth ? PS_F_SYNTH : 0 } };
+
+		stamp(st, &gap, 1);
+		r = commit(st, &gap, 1);
+		if (r != 0)
+			return r < 0 ? -1 : 0;
+		st->hold_dropped = 0;
+	}
+	journal(st, "STORAGE_RECOVERED held=%zu faulted_s=%" PRIu32, total, mono_s() - st->fault_since);
+	atomic_store(&st->fault_err, 0);
+	st->hold_full_logged = 0;
+	return doorbell(st, 0);  /* status 0; outside a fault again, so a failure exits 2 */
+}
+
+/* Called each appender pass during a fault. */
+static int fault_retry(struct store *st)
+{
+	uint32_t now = mono_s();
+
+	if (now - st->retry_at < HOLD_RETRY_S)
+		return 0;
+	st->retry_at = now;
+	if (drain(st) != 0)
+		return -1;
+	if (atomic_load(&st->fault_err) && now - st->fault_logged >= FAULT_REPEAT_S) {
+		st->fault_logged = now;
+		journal(st, "STORAGE_FAULT err=%s held=%zu faulted_s=%" PRIu32 " (still)",
+			err_name(atomic_load(&st->fault_err)), st->held, now - st->fault_since);
+		doorbell(st, 0);
+	}
+	return 0;
+}
+
+/* How many records the appender may take in now. */
+static size_t room(const struct store *st)
+{
+	size_t free_ = st->hold_cap - st->held;
+
+	return !atomic_load(&st->fault_err) ? BATCH : free_ < BATCH ? free_ : BATCH;
 }
 
 static void *appender(void *arg)
@@ -298,28 +486,31 @@ static void *appender(void *arg)
 
 	while (!atomic_load(&st->stop)) {
 		clock_check(st);
+		if (atomic_load(&st->fault_err) && fault_retry(st) != 0)
+			goto fail;
 		if (st->synth) {
 			synth_tick(buf, tick++);
-			if (append(st, buf, 1) != 0)
+			if (take(st, buf, 1) != 0)  /* full hold: counted in hold_dropped */
 				goto fail;
 		} else if (!st->ring) {
 			if (ring_attach(st) == 0)
 				seen_overruns = atomic_load(&st->ring->overruns);
 		} else {
 			uint32_t ov = atomic_load(&st->ring->overruns);
-			size_t n;
+			size_t n, r;
 
-			if (ov != seen_overruns) {
+			/* Full hold: stop popping; the ring overruns and this records it later. */
+			if (ov != seen_overruns && room(st) > 0) {
 				struct plog_rec gap = { .flags = PLOG_F_GAP,
 					.gap = { .mono_s = mono_s(), .lost = ov - seen_overruns } };
 
 				logmsg("ring overrun: %" PRIu32 " aggregates lost", ov - seen_overruns);
-				if (append(st, &gap, 1) != 0)
+				if (take(st, &gap, 1) != 0)
 					goto fail;
 				seen_overruns = ov;
 			}
-			while ((n = ring_pop_batch(st->ring, buf, BATCH)) > 0)
-				if (append(st, buf, n) != 0)
+			while ((r = room(st)) > 0 && (n = ring_pop_batch(st->ring, buf, r)) > 0)
+				if (take(st, buf, n) != 0)
 					goto fail;
 		}
 		atomic_fetch_add(&st->progress, 1);
@@ -340,8 +531,16 @@ static void *flusher(void *arg)
 		nap(st, st->sync_s);
 		if (atomic_load(&st->stop))
 			break;  /* plog_close() does the final sync */
+		if (atomic_load(&st->fault_err))
+			continue;  /* nothing new on disk; a failed sync would exit 2 and lose the hold */
 		if (plog_sync(st->log) != 0) {
-			logmsg("fdatasync failed; exiting for supervisor restart");
+			int e = errno;
+
+			/* fsyncgate: dirty pages may already be dropped, so a retry can't be trusted. Record where, then restart. */
+			atomic_store(&st->sync_failed, 1);
+			journal(st, "STORAGE_FAULT op=fdatasync err=%s (%s); exiting for supervisor restart",
+				err_name(e), strerror(e));
+			doorbell(st, 0);  /* best effort: tells the analyzer before we go */
 			die_async(st);
 			break;
 		}
@@ -491,7 +690,7 @@ out:
 
 int main(int argc, char **argv)
 {
-	struct store st = { .sync_s = 60, .synced = -1 };
+	struct store st = { .sync_s = 60, .synced = -1, .hold_cap = HOLD_DEFAULT };
 	const char *dir = DEFAULT_DIR, *mq_name = PM_MQ_NAME, *id_path = BOOT_ID_PATH;
 	uint64_t v, seg_bytes = 0, last_seq;
 	struct plog_recovery rep;
@@ -499,7 +698,7 @@ int main(int argc, char **argv)
 	sigset_t set;
 	int sig, opt, hb, rc = 0;
 
-	while ((opt = getopt(argc, argv, "d:q:B:C:i:b:m:a:S")) != -1) {
+	while ((opt = getopt(argc, argv, "d:q:B:C:i:b:m:a:H:S")) != -1) {
 		switch (opt) {
 		case 'd': dir = optarg; break;
 		case 'q': mq_name = optarg; break;
@@ -524,13 +723,23 @@ int main(int argc, char **argv)
 				return 1;
 			st.max_age_s = v * 86400u;
 			break;
+		case 'H':
+			if (parse_u64(optarg, &v) != 0 || v == 0 || v > HOLD_MAX) {
+				logmsg("-H: hold must be 1..%d records", HOLD_MAX);
+				return 1;
+			}
+			st.hold_cap = (size_t)v;
+			break;
 		case 'S': st.synth = 1; break;
 		default:
-			fprintf(stderr, "usage: %s [-d dir] [-q mq_name] [-B boot_id_path] [-C clock_file] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-S]\n",
+			fprintf(stderr, "usage: %s [-d dir] [-q mq_name] [-B boot_id_path] [-C clock_file] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-S]\n",
 				argv[0]);
 			return 1;
 		}
 	}
+	/* Storage faults only; lazy CLOEXEC socket, so early-exit paths leak nothing. */
+	openlog("plant-store", LOG_PID, LOG_DAEMON);
+
 	/* Block signals before creating threads so only sigwait() sees them. */
 	sigemptyset(&set);
 	sigaddset(&set, SIGTERM);
@@ -613,6 +822,7 @@ int main(int argc, char **argv)
 		rc = 2;
 	if (atomic_load(&st.fatal))
 		rc = 2;
+	closelog();
 	logmsg("exit %d (next_seq %" PRIu64 ")", rc, last_seq);
 	return rc;
 }

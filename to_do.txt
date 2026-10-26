@@ -78,8 +78,11 @@ Store: plant-store  [Q]   (D is done; the new pieces are below)
 [x] Records carry monotonic time + boot counter; CLOCK_UNSYNCED / CLOCK_SYNCED offset=...;
     order by seq, not timestamp.  (new)  Done 2026-10-24: boot file + log lines only;
     test_store_clock.
-[ ] ENOSPC -> delete the oldest segments (LOG_ROTATE deleted=...); EIO -> hold records in
+[x] ENOSPC -> delete the oldest segments (LOG_ROTATE deleted=...); EIO -> hold records in
     memory, flag a storage fault to the UI, log EIO to the system journal.  (new)
+    Done 2026-10-26: plog_drop_oldest + 360-rec hold (-H), PM_STORE_F_IO_FAULT in the
+    summary, syslog LOG_ERR; fdatasync EIO exits 2; test_store_fault via fault_shim.
+    Analyzer side (IO_FAULT -> PM_RS_STORAGE) is still open [L].
 [ ] Boot marker on startup, and SEQ_GAP from=... to=... after a power cut.  (new)
 
 Kernel module: CUT (ruling 1). Its I2C failure tags move to the sampler:

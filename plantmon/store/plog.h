@@ -42,6 +42,13 @@ int plog_append(struct plog *log, const struct plog_rec *recs, size_t n);
 int plog_sync(struct plog *log);
 /* Deletes oldest sealed segments while total > max_bytes or mtime older than max_age_s (0 = no limit). */
 int plog_retain(struct plog *log, uint64_t max_bytes, uint64_t max_age_s);
+/*
+ * Deletes the oldest sealed segment (never the active one), for ENOSPC.
+ * 0: deleted and the dir synced, *first = its first seq. 1: nothing sealed left.
+ * -1: failure, including a failed dir fsync after the unlink (*first is still set).
+ * plog_append leaves errno from the failed write, so callers can tell ENOSPC from EIO.
+ */
+int plog_drop_oldest(struct plog *log, uint64_t *first);
 uint64_t plog_next_seq(struct plog *log);
 /* Syncs and closes. Returns -1 if the final sync or close failed. */
 int plog_close(struct plog *log);

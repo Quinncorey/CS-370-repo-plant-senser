@@ -400,6 +400,32 @@ static int test_retention(void)
 	return 0;
 }
 
+static int test_drop_oldest(void)
+{
+	char dir[PATH_MAX];
+	struct plog *log;
+	struct scan sc;
+	uint64_t first = 99;
+
+	mkpath(dir, "drop");
+	log = plog_open(dir, 10 * REC, NULL);
+	REQUIRE(log);
+	for (int i = 0; i < 25; i++)  /* segs 0, 10, 20 (active, 5 recs) */
+		CHECK(append_n(log, 1, 0) == 0);
+	CHECK(plog_drop_oldest(log, &first) == 0 && first == 0);
+	CHECK(plog_drop_oldest(log, &first) == 0 && first == 10);
+	/* Never the active segment. */
+	CHECK(plog_drop_oldest(log, &first) == 1 && first == 10);
+	CHECK(count_segments(dir) == 1);
+	scan_log(dir, 0, &sc);
+	CHECK(sc.n == 5 && sc.first == 20 && !sc.errors && !sc.bad);
+	/* The log still appends after a drop. */
+	CHECK(append_n(log, 1, 0) == 0 && plog_next_seq(log) == 26);
+	CHECK(plog_close(log) == 0);
+	rm_dir(dir);
+	return 0;
+}
+
 static int test_flags(void)
 {
 	char dir[PATH_MAX];
@@ -487,6 +513,7 @@ int main(void)
 	test_iter_never_truncates();
 	test_live_tail();
 	test_retention();
+	test_drop_oldest();
 	test_flags();
 	test_payload_roundtrip();
 	rmdir(base);
