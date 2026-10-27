@@ -83,7 +83,11 @@ Store: plant-store  [Q]   (D is done; the new pieces are below)
     Done 2026-10-26: plog_drop_oldest + 360-rec hold (-H), PM_STORE_F_IO_FAULT in the
     summary, syslog LOG_ERR; fdatasync EIO exits 2; test_store_fault via fault_shim.
     Analyzer side (IO_FAULT -> PM_RS_STORAGE) is still open [L].
-[ ] Boot marker on startup, and SEQ_GAP from=... to=... after a power cut.  (new)
+[x] Boot marker on startup, and SEQ_GAP from=... to=... after a power cut.  (new)
+    Done 2026-10-26: <dir>/seqmark reserves seqs (headroom 64, -R for tests); an unclean
+    new boot skips to the mark (plog_skip_to) and logs SEQ_GAP from= to= lost<=; BOOT
+    boot=<n> clean=0|1 line + PM_EV_BOOT record (uapi, needs Larry's review);
+    test_store_boot. Analyzer side (PM_EV_BOOT -> break the 24 h window) is still open [L].
 
 Kernel module: CUT (ruling 1). Its I2C failure tags move to the sampler:
 [ ] ADC_TIMEOUT/ADC_RECOVERED and I2C_BUS_STUCK/I2C_RECOVERY logged by sampler T1.  (changed)
