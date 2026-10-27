@@ -193,11 +193,14 @@ static int test_boot(void)
 	it = plog_iter_open(dir, 0);
 	REQUIRE(it);
 	while ((rc = plog_iter_next(it, &rec)) == 1) {
+		unsigned b = rec.flags & PLOG_F_EVENT ? rec.ev.boot :
+			     rec.flags & PLOG_F_GAP ? rec.gap.boot : rec.agg.boot;
+
 		CHECK(rec.seq == n);
-		CHECK(rec.agg.boot == 1 || rec.agg.boot == 2);
-		CHECK(rec.agg.boot >= last);  /* never back to an older boot */
-		last = rec.agg.boot;
-		n1 += rec.agg.boot == 1;
+		CHECK(b == 1 || b == 2);
+		CHECK(b >= last);  /* never back to an older boot */
+		last = b;
+		n1 += b == 1;
 		n++;
 	}
 	CHECK(rc == 0);

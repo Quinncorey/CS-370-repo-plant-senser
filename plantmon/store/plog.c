@@ -492,6 +492,45 @@ out:
 	return ret;
 }
 
+int plog_skip_to(struct plog *log, uint64_t seq)
+{
+	char name[SEG_NAME_LEN + 1];
+	uint64_t old_next, old_first;
+	int empty, ret = -1, err = 0;
+
+	pthread_mutex_lock(&log->mu);
+	if (seq < log->next_seq) {
+		err = EINVAL;
+		goto out;
+	}
+	ret = 0;
+	if (seq == log->next_seq)
+		goto out;
+	old_next = log->next_seq;
+	old_first = log->seg_first;
+	empty = log->seg_off == 0;
+	log->next_seq = seq;
+	if (roll(log) != 0) {
+		err = errno;
+		log->next_seq = old_next;  /* still appending to the old segment */
+		ret = -1;
+		goto out;
+	}
+	/* Readers step over an empty sealed segment, so failing here is only untidy. */
+	if (empty) {
+		seg_name(name, old_first);
+		if (unlinkat(log->dirfd, name, 0) != 0)
+			warn_errno("unlink empty segment", name);
+		else if (fsync(log->dirfd) != 0)
+			warn_errno("fsync dir after unlink", name);
+	}
+out:
+	pthread_mutex_unlock(&log->mu);
+	if (ret)
+		errno = err;
+	return ret;
+}
+
 uint64_t plog_next_seq(struct plog *log)
 {
 	uint64_t v;

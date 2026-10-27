@@ -56,19 +56,18 @@ they start it. To take one: add it under your name below, commit
 "M<n>: claim <subsystem>", then start work. The claimer is the default expert.
 
 **Quinn Corey**
-- storage (mechanism D): plantmon/store/, plantmon/include/crc32.[ch]
+- storage (mechanism D): plantmon/store/, plantmon/include/crc32.[ch],
+  plantmon/data/ (schema.sql, species_seed.sql), plantmon/system/90-plantmon-mqueue.conf
 **Larry Ornelas**: (no claims yet)
 
 **Unclaimed subsystems**
 - capture: plantmon/sampler/
 - ring: plantmon/include/ring.h
-- data: plantmon/data/ (schema.sql, species_seed.sql)
 - analysis: plantmon/analyzer/, plantmon/include/proto.h
 - supervision (mechanism E): plantmon/supervisor/, plantmon/systemd/
 - interface: plantmon/ui/ (plant-ui.c incl. LED, plantctl.c, web/*)
 - plumbing: plantmon/include/heartbeat.[ch], plantmon/include/plantmon_uapi.h,
-  plantmon/config/plantmon.conf, plantmon/system/90-plantmon-mqueue.conf,
-  plantmon/Makefile, plantmon/scripts/install.sh
+  plantmon/config/plantmon.conf, plantmon/Makefile, plantmon/scripts/install.sh
 **Cross-boundary contracts.** Changing any of these needs the other partner's
 review in the same PR: plantmon_uapi.h, ring.h, proto.h, schema.sql.
  
@@ -91,5 +90,11 @@ review in the same PR: plantmon_uapi.h, ring.h, proto.h, schema.sql.
   /proc/interrupts). No fixes proposed from a verbal description.
 - Commit only from a green state; message format "M<n>: <what>".
 - Ask for explicit permission before creating any git branch. Do not open PRs.
+- Commit or push only after the session owner says yes to that specific commit, shown
+  with its message and green output. A plan step, "full speed ahead", "apply and run
+  the tests", or a green build is not a yes.
+- The agent edits CLAUDE.md only with explicit permission for that edit, shown first.
+- Quizzes, when asked for: a mix of short open-ended and multiple choice. No code is
+  written in the quiz turn.
  
  

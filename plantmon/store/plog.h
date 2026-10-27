@@ -49,6 +49,13 @@ int plog_retain(struct plog *log, uint64_t max_bytes, uint64_t max_age_s);
  * plog_append leaves errno from the failed write, so callers can tell ENOSPC from EIO.
  */
 int plog_drop_oldest(struct plog *log, uint64_t *first);
+/*
+ * Moves the next seq forward to seq (power-cut SEQ_GAP): syncs and seals the
+ * active segment and starts seg-<seq>, so seqs in between are never used.
+ * An empty active segment is removed rather than sealed. seq == next is a
+ * no-op; seq < next fails with EINVAL. The skip is durable on return.
+ */
+int plog_skip_to(struct plog *log, uint64_t seq);
 uint64_t plog_next_seq(struct plog *log);
 /* Syncs and closes. Returns -1 if the final sync or close failed. */
 int plog_close(struct plog *log);

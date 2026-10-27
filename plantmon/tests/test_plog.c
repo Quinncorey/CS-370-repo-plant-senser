@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -426,6 +427,66 @@ static int test_drop_oldest(void)
 	return 0;
 }
 
+/* A skip leaves one jump in the log; readers and recovery cross it. */
+static int test_skip_to(void)
+{
+	char dir[PATH_MAX];
+	struct plog_recovery rep;
+	struct plog_fsck fs;
+	struct plog *log;
+	struct scan sc;
+
+	mkpath(dir, "skip");
+	log = plog_open(dir, 0, NULL);
+	REQUIRE(log);
+	CHECK(append_n(log, 10, 0) == 0);
+	errno = 0;
+	CHECK(plog_skip_to(log, 5) == -1 && errno == EINVAL);
+	CHECK(plog_skip_to(log, 10) == 0 && count_segments(dir) == 1);  /* no-op */
+	CHECK(plog_skip_to(log, 74) == 0 && plog_next_seq(log) == 74);
+	CHECK(count_segments(dir) == 2);
+	CHECK(plog_close(log) == 0);
+
+	/* Durable before anything lands past it: a reopen resumes at 74. */
+	log = plog_open(dir, 0, &rep);
+	REQUIRE(log);
+	CHECK(rep.next_seq == 74 && rep.truncated_bytes == 0);
+	CHECK(append_n(log, 6, 0) == 0);
+	CHECK(plog_close(log) == 0);
+
+	scan_log(dir, 0, &sc);  /* bad == 1: exactly the one jump, 9 -> 74 */
+	CHECK(sc.n == 16 && sc.first == 0 && sc.last == 79 && !sc.errors && sc.bad == 1);
+	scan_log(dir, 40, &sc);  /* from inside the gap */
+	CHECK(sc.n == 6 && sc.first == 74 && !sc.errors && !sc.bad);
+	CHECK(plog_fsck(dir, &fs) == 0 && fs.records == 16 && fs.corrupt_segments == 0);
+	rm_dir(dir);
+	return 0;
+}
+
+/* Skipping from an empty active segment removes it instead of sealing it. */
+static int test_skip_empty(void)
+{
+	char dir[PATH_MAX], p[PATH_MAX];
+	struct plog *log;
+	struct scan sc;
+
+	mkpath(dir, "skipempty");
+	log = plog_open(dir, 0, NULL);  /* fresh: empty seg 0 */
+	REQUIRE(log);
+	CHECK(plog_skip_to(log, 100) == 0);
+	CHECK(count_segments(dir) == 1);
+	seg_path(p, dir, 0);
+	CHECK(fsize(p) == -1);
+	seg_path(p, dir, 100);
+	CHECK(fsize(p) == 0);
+	CHECK(append_n(log, 3, 0) == 0);
+	CHECK(plog_close(log) == 0);
+	scan_log(dir, 0, &sc);
+	CHECK(sc.n == 3 && sc.first == 100 && sc.last == 102 && !sc.errors && !sc.bad);
+	rm_dir(dir);
+	return 0;
+}
+
 static int test_flags(void)
 {
 	char dir[PATH_MAX];
@@ -514,6 +575,8 @@ int main(void)
 	test_live_tail();
 	test_retention();
 	test_drop_oldest();
+	test_skip_to();
+	test_skip_empty();
 	test_flags();
 	test_payload_roundtrip();
 	rmdir(base);
