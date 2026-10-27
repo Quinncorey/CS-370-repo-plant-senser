@@ -70,7 +70,9 @@ Sampler: plant-sampler  [Q]   (SCHED_OTHER userspace, per the doc)  (changed)
 [ ] -S synth mode (PS_F_SYNTH), so the pipeline runs off-Pi and in tests.
 [ ] Clean shutdown: no fds survive a restart; exit codes 0/1/2.
 [ ] Failure log lines: SENSOR_FAULT soil reason=range|flat; SENSOR_FAULT bme280
-    reason=nack|id|range; BUTTON_IGNORED reason=bounce|rate (debounce, > ~10 presses/day).
+    reason=nack|id|range; BUTTON_IGNORED reason=bounce|rate (debounce, > ~10 presses/day);
+    ADC_TIMEOUT/ADC_RECOVERED and I2C_BUS_STUCK/I2C_RECOVERY from T1 (were the cut
+    kernel module's, ruling 1).
 [ ] Tests (ring producer, aggregator, heartbeat) + Makefile target.
 
 Store: plant-store  [Q]   (D is done; the new pieces are below)
@@ -88,9 +90,6 @@ Store: plant-store  [Q]   (D is done; the new pieces are below)
     new boot skips to the mark (plog_skip_to) and logs SEQ_GAP from= to= lost<=; BOOT
     boot=<n> clean=0|1 line + PM_EV_BOOT record (uapi, needs Larry's review);
     test_store_boot. Analyzer side (PM_EV_BOOT -> break the 24 h window) is still open [L].
-
-Kernel module: CUT (ruling 1). Its I2C failure tags move to the sampler:
-[ ] ADC_TIMEOUT/ADC_RECOVERED and I2C_BUS_STUCK/I2C_RECOVERY logged by sampler T1.  (changed)
 
 Housekeeping:
 [ ] Minimal build: Makefile `all` includes sampler.

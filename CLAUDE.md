@@ -58,10 +58,10 @@ they start it. To take one: add it under your name below, commit
 **Quinn Corey**
 - storage (mechanism D): plantmon/store/, plantmon/include/crc32.[ch],
   plantmon/data/ (schema.sql, species_seed.sql), plantmon/system/90-plantmon-mqueue.conf
+- capture: plantmon/sampler/
 **Larry Ornelas**: (no claims yet)
 
 **Unclaimed subsystems**
-- capture: plantmon/sampler/
 - ring: plantmon/include/ring.h
 - analysis: plantmon/analyzer/, plantmon/include/proto.h
 - supervision (mechanism E): plantmon/supervisor/, plantmon/systemd/
