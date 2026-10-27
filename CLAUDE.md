@@ -91,5 +91,11 @@ review in the same PR: plantmon_uapi.h, ring.h, proto.h, schema.sql.
   /proc/interrupts). No fixes proposed from a verbal description.
 - Commit only from a green state; message format "M<n>: <what>".
 - Ask for explicit permission before creating any git branch. Do not open PRs.
+- Commit or push only after the session owner says yes to that specific commit, shown
+  with its message and green output. A plan step, "full speed ahead", "apply and run
+  the tests", or a green build is not a yes.
+- The agent edits CLAUDE.md only with explicit permission for that edit, shown first.
+- Quizzes, when asked for: a mix of short open-ended and multiple choice. No code is
+  written in the quiz turn.
  
  
