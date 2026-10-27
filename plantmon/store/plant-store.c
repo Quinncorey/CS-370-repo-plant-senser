@@ -1,8 +1,9 @@
 /* plant-store.c: T1 appender (CRC32 + seq), T2 flusher (fsync 1/min), T3 heartbeat, crash recovery
  *
  * usage: plant-store [-d dir] [-q mq_name] [-B boot_id_path] [-C clock_file] [-i sync_s]
- *                    [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-S]
+ *                    [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-R headroom] [-S]
  *   -H  records held in memory during a storage fault (default 360 = 1 h, max 2160)
+ *   -R  test only: seqs reserved past next_seq per seqmark write (default SEQ_HEADROOM)
  *   -q  summary queue name (default PM_MQ_NAME); tests pass a private one
  *   -B  file holding the kernel boot_id (default BOOT_ID_PATH); tests fake reboots with it
  *   -C  test only: read the clock sync state ("0"/"1") from this file instead of adjtimex
@@ -14,6 +15,14 @@
  * the clock is unsynced. Records are ordered by seq, never by mono_s, which
  * restarts each boot. Wall time is mono_s + the offset from the last
  * "CLOCK_SYNCED offset=<s> boot=<n>" line for that boot.
+ *
+ * Power cuts: <dir>/seqmark holds "<mark> run" while running, and no seq >= mark
+ * is handed out until a higher mark is durable (reserve()). A clean exit rewrites
+ * it as "<last_seq> clean". A new boot that finds "run" was an unclean reset: the
+ * seqs from the recovered next_seq up to the mark may have been lost from the
+ * page cache, so the store skips them (plog_skip_to) and logs SEQ_GAP from=<next>
+ * to=<mark-1> lost<=<n>. Each new boot logs BOOT boot=<n> clean=0|1 and appends
+ * one PM_EV_BOOT record; a same-boot restart logs BOOT ... restart only.
  *
  * After each append T1 sends one 8 B pm_mq_summary (proto.h). Outside a storage
  * fault any send failure, full queue included, exits 2: the records are already
@@ -68,6 +77,10 @@
 #define BOOT_FILE       "boot"
 #define BOOT_TMP        "boot.tmp"
 #define BOOT_ID_MAX     64  /* kernel gives a 36-char UUID; room for a test's fake id */
+#define SEQMARK_FILE    "seqmark"
+#define SEQMARK_TMP     "seqmark.tmp"
+#define SEQ_HEADROOM    64    /* -R: seqs reserved past next_seq per mark write (~10 min at 0.1 Hz) */
+#define HEADROOM_MAX    (1u << 20)
 #define HOLD_DEFAULT    360   /* -H: 1 h of 10 s aggregates */
 #define HOLD_MAX        2160  /* 6 h, 69 KB, static */
 #define HOLD_RETRY_S    10    /* drain attempt interval during a fault */
@@ -78,6 +91,12 @@ static struct plog_rec hold_buf[HOLD_MAX];  /* appender only */
 struct store {
 	struct plog *log;
 	uint16_t boot;         /* boot counter stamped into every record */
+	int dirfd;             /* log dir, held open for seqmark writes */
+	uint64_t mark;         /* no seq >= mark is handed out until a higher mark is durable */
+	unsigned headroom;     /* -R */
+	uint64_t start_ns;     /* CLOCK_MONOTONIC at startup: the BOOT record's ts_ns */
+	int boot_pending;      /* new boot: appender writes PM_EV_BOOT on its first pass */
+	uint8_t boot_detail;   /* PM_BOOT_* for that record */
 	const char *clock_file; /* -C: test override for the sync state, NULL = ask the kernel */
 	int synced;            /* -1 not checked yet, else last clock_synced(); appender only */
 	int adj_warned;
@@ -334,6 +353,81 @@ static int is_storage_fault(int e)
 	return e == EIO || e == EROFS || e == ENOSPC;
 }
 
+/* Writes "<line>\n" to name atomically: tmp, fsync, rename, fsync dir. -1 keeps errno for the caller. */
+static int save_line(int dirfd, const char *tmp, const char *name, const char *line)
+{
+	int fd = openat(dirfd, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644), e;
+	const char *op = "open";
+
+	if (fd < 0)
+		goto fail;
+	op = "write";
+	if (dprintf(fd, "%s\n", line) < 0)
+		goto fail;
+	op = "fsync";
+	if (fsync(fd) != 0)
+		goto fail;
+	op = "close";
+	e = close(fd);
+	fd = -1;
+	if (e != 0)
+		goto fail;
+	op = "rename";
+	if (renameat(dirfd, tmp, dirfd, name) != 0)
+		goto fail;
+	op = "fsync dir after";
+	if (fsync(dirfd) != 0)
+		goto fail;
+	return 0;
+fail:
+	e = errno;
+	logmsg("%s %s: %s", op, tmp, strerror(e));
+	if (fd >= 0)
+		close(fd);
+	errno = e;
+	return -1;
+}
+
+/* "<mark> run" while seqs are being handed out, "<last_seq> clean" after a clean exit. */
+static int seqmark_save(struct store *st, uint64_t mark, int clean)
+{
+	char line[48];
+
+	snprintf(line, sizeof(line), "%" PRIu64 " %s", mark, clean ? "clean" : "run");
+	if (save_line(st->dirfd, SEQMARK_TMP, SEQMARK_FILE, line) != 0)
+		return -1;
+	st->mark = mark;
+	return 0;
+}
+
+/* 1: missing (first run, or a log from before seqmark). 0: ok. -1: unreadable or unparseable. */
+static int seqmark_load(struct store *st, const char *dir, uint64_t *mark, int *clean)
+{
+	char line[48], state[8];
+	int r, end = 0;
+
+	r = read_text(st->dirfd, SEQMARK_FILE, line, sizeof(line), 1);
+	if (r != 0)
+		return r;
+	if (sscanf(line, "%" SCNu64 " %7s%n", mark, state, &end) != 2 || line[end] ||
+	    line[0] == '-' || (strcmp(state, "run") != 0 && strcmp(state, "clean") != 0)) {
+		logmsg("%s/%s: unparseable (\"%s\"); fix or remove it", dir, SEQMARK_FILE, line);
+		return -1;
+	}
+	*clean = strcmp(state, "clean") == 0;
+	return 0;
+}
+
+/* Keeps the durable mark ahead of every seq this append hands out. 0 ok, -1 with errno. */
+static int reserve(struct store *st, size_t n)
+{
+	uint64_t next = plog_next_seq(st->log);
+
+	if (next + n <= st->mark)
+		return 0;
+	return seqmark_save(st, next + n + st->headroom, 0);
+}
+
 /*
  * plog_append, rotating out of ENOSPC: drops the oldest sealed segment and
  * retries until the write lands or nothing sealed is left. n <= BATCH is one
@@ -344,7 +438,7 @@ static int write_recs(struct store *st, const struct plog_rec *recs, size_t n)
 	uint64_t first = 0;
 	int r;
 
-	while (plog_append(st->log, recs, n) != 0) {
+	while (reserve(st, n) != 0 || plog_append(st->log, recs, n) != 0) {
 		if (errno != ENOSPC)
 			return -1;
 		r = plog_drop_oldest(st->log, &first);
@@ -488,6 +582,15 @@ static void *appender(void *arg)
 		clock_check(st);
 		if (atomic_load(&st->fault_err) && fault_retry(st) != 0)
 			goto fail;
+		if (st->boot_pending) {
+			struct plog_rec ev = { .flags = PLOG_F_EVENT, .ev = { .ts_ns = st->start_ns,
+				.kind = PM_EV_BOOT, .detail = st->boot_detail,
+				.flags = st->synth ? PS_F_SYNTH : 0 } };
+
+			if (take(st, &ev, 1) != 0)
+				goto fail;
+			st->boot_pending = 0;
+		}
 		if (st->synth) {
 			synth_tick(buf, tick++);
 			if (take(st, buf, 1) != 0)  /* full hold: counted in hold_dropped */
@@ -600,46 +703,20 @@ static int parse_u64(const char *s, uint64_t *out)
 	return 0;
 }
 
-/* Writes "<id> <boot>\n" to BOOT_FILE atomically: tmp, fsync, rename, fsync dir. */
+/* Writes "<id> <boot>\n" to BOOT_FILE atomically. */
 static int boot_save(int dirfd, const char *id, unsigned boot)
 {
-	int fd = openat(dirfd, BOOT_TMP, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	char line[BOOT_ID_MAX + 16];
 
-	if (fd < 0) {
-		logmsg("open %s: %s", BOOT_TMP, strerror(errno));
-		return -1;
-	}
-	if (dprintf(fd, "%s %u\n", id, boot) < 0) {
-		logmsg("write %s: %s", BOOT_TMP, strerror(errno));
-		goto fail;
-	}
-	if (fsync(fd) != 0) {
-		logmsg("fsync %s: %s", BOOT_TMP, strerror(errno));
-		goto fail;
-	}
-	if (close(fd) != 0) {
-		logmsg("close %s: %s", BOOT_TMP, strerror(errno));
-		return -1;
-	}
-	if (renameat(dirfd, BOOT_TMP, dirfd, BOOT_FILE) != 0) {
-		logmsg("rename %s: %s", BOOT_TMP, strerror(errno));
-		return -1;
-	}
-	if (fsync(dirfd) != 0) {
-		logmsg("fsync log dir: %s", strerror(errno));
-		return -1;
-	}
-	return 0;
-fail:
-	close(fd);
-	return -1;
+	snprintf(line, sizeof(line), "%s %u", id, boot);
+	return save_line(dirfd, BOOT_TMP, BOOT_FILE, line);
 }
 
 /*
  * Boot counter: bumps only when the kernel boot_id changes, so a store
  * restart within one boot keeps its number. 0 = never stamped (old records).
  */
-static int boot_setup(const char *dir, const char *id_path, uint16_t *out)
+static int boot_setup(const char *dir, const char *id_path, uint16_t *out, int *new_boot)
 {
 	char id[BOOT_ID_MAX], line[BOOT_ID_MAX + 16], old[BOOT_ID_MAX];
 	unsigned cnt = 0, boot;
@@ -667,6 +744,7 @@ static int boot_setup(const char *dir, const char *id_path, uint16_t *out)
 		}
 		if (strcmp(old, id) == 0) {
 			*out = (uint16_t)cnt;
+			*new_boot = 0;
 			logmsg("boot %u (same boot, store restart)", cnt);
 			rc = 0;
 			goto out;
@@ -680,6 +758,7 @@ static int boot_setup(const char *dir, const char *id_path, uint16_t *out)
 	if (boot_save(dirfd, id, boot) != 0)
 		goto out;
 	*out = (uint16_t)boot;
+	*new_boot = 1;
 	logmsg("boot %u (new boot)", boot);
 	rc = 0;
 out:
@@ -688,17 +767,68 @@ out:
 	return rc;
 }
 
+/*
+ * Startup half of the seq reservation. A new boot whose mark still says "run"
+ * was an unclean reset (power cut, watchdog): seqs up to the mark may have been
+ * handed out and lost from the page cache, so skip them. A store restart in the
+ * same boot loses nothing (the page cache survived). Then marks "run" before
+ * any append. 0 ok, -1 exit 1.
+ */
+static int seqmark_start(struct store *st, const char *dir, int new_boot)
+{
+	uint64_t mark = 0, next = plog_next_seq(st->log);
+	int r, clean = 1;
+
+	r = seqmark_load(st, dir, &mark, &clean);
+	if (r < 0)
+		return -1;
+	if (r == 1)
+		logmsg("no %s/%s: first run, treated as clean", dir, SEQMARK_FILE);
+	if (!clean && mark < next) {
+		logmsg("SEQMARK_STALE mark=%" PRIu64 " next_seq=%" PRIu64 "; continuing from next_seq",
+		       mark, next);
+	} else if (!clean && new_boot && mark > next) {
+		if (plog_skip_to(st->log, mark) != 0) {
+			logmsg("skip to seq %" PRIu64 ": %s", mark, strerror(errno));
+			return -1;
+		}
+		journal(st, "SEQ_GAP from=%" PRIu64 " to=%" PRIu64 " lost<=%" PRIu64 " boot=%u",
+			next, mark - 1, mark - next, st->boot);
+		next = mark;
+	}
+	if (new_boot)
+		logmsg("BOOT boot=%u clean=%d next_seq=%" PRIu64 "%s", st->boot, clean, next,
+		       st->synth ? " [SYNTH]" : "");
+	else
+		logmsg("BOOT boot=%u restart next_seq=%" PRIu64, st->boot, next);
+	st->boot_pending = new_boot;
+	st->boot_detail = clean ? PM_BOOT_CLEAN : 0;
+	return seqmark_save(st, next + st->headroom, 0);
+}
+
+static void dir_close(struct store *st)
+{
+	if (st->dirfd >= 0 && close(st->dirfd) != 0)
+		logmsg("close log dir: %s", strerror(errno));
+	st->dirfd = -1;
+}
+
 int main(int argc, char **argv)
 {
-	struct store st = { .sync_s = 60, .synced = -1, .hold_cap = HOLD_DEFAULT };
+	struct store st = { .sync_s = 60, .synced = -1, .hold_cap = HOLD_DEFAULT,
+			    .dirfd = -1, .headroom = SEQ_HEADROOM };
 	const char *dir = DEFAULT_DIR, *mq_name = PM_MQ_NAME, *id_path = BOOT_ID_PATH;
 	uint64_t v, seg_bytes = 0, last_seq;
 	struct plog_recovery rep;
+	struct timespec now;
 	pthread_t t1, t2, t3;
 	sigset_t set;
-	int sig, opt, hb, rc = 0;
+	int sig, opt, hb, new_boot = 0, rc = 0;
 
-	while ((opt = getopt(argc, argv, "d:q:B:C:i:b:m:a:H:S")) != -1) {
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	st.start_ns = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+
+	while ((opt = getopt(argc, argv, "d:q:B:C:i:b:m:a:H:R:S")) != -1) {
 		switch (opt) {
 		case 'd': dir = optarg; break;
 		case 'q': mq_name = optarg; break;
@@ -730,9 +860,16 @@ int main(int argc, char **argv)
 			}
 			st.hold_cap = (size_t)v;
 			break;
+		case 'R':
+			if (parse_u64(optarg, &v) != 0 || v == 0 || v > HEADROOM_MAX) {
+				logmsg("-R: headroom must be 1..%u seqs", HEADROOM_MAX);
+				return 1;
+			}
+			st.headroom = (unsigned)v;
+			break;
 		case 'S': st.synth = 1; break;
 		default:
-			fprintf(stderr, "usage: %s [-d dir] [-q mq_name] [-B boot_id_path] [-C clock_file] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-S]\n",
+			fprintf(stderr, "usage: %s [-d dir] [-q mq_name] [-B boot_id_path] [-C clock_file] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-R headroom] [-S]\n",
 				argv[0]);
 			return 1;
 		}
@@ -772,7 +909,17 @@ int main(int argc, char **argv)
 	logmsg("recovered %s: next_seq %" PRIu64 ", %zu segment(s), %" PRIu64 " torn bytes dropped%s",
 	       dir, rep.next_seq, rep.segments, rep.truncated_bytes,
 	       st.synth ? " [SYNTH source]" : "");
-	if (boot_setup(dir, id_path, &st.boot) != 0) {
+	if (boot_setup(dir, id_path, &st.boot, &new_boot) != 0) {
+		close_mq(st.mq);
+		plog_close(st.log);
+		hb_close();
+		return 1;
+	}
+	st.dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (st.dirfd < 0)
+		logmsg("open %s: %s", dir, strerror(errno));
+	if (st.dirfd < 0 || seqmark_start(&st, dir, new_boot) != 0) {
+		dir_close(&st);
 		close_mq(st.mq);
 		plog_close(st.log);
 		hb_close();
@@ -781,6 +928,7 @@ int main(int argc, char **argv)
 
 	if (pthread_create(&t1, NULL, appender, &st) != 0) {
 		logmsg("pthread_create appender failed");
+		dir_close(&st);
 		close_mq(st.mq);
 		plog_close(st.log);
 		hb_close();
@@ -790,6 +938,7 @@ int main(int argc, char **argv)
 		logmsg("pthread_create flusher failed");
 		atomic_store(&st.stop, 1);
 		pthread_join(t1, NULL);
+		dir_close(&st);
 		close_mq(st.mq);
 		plog_close(st.log);
 		hb_close();
@@ -800,6 +949,7 @@ int main(int argc, char **argv)
 		atomic_store(&st.stop, 1);
 		pthread_join(t1, NULL);
 		pthread_join(t2, NULL);
+		dir_close(&st);
 		close_mq(st.mq);
 		plog_close(st.log);
 		hb_close();
@@ -822,6 +972,10 @@ int main(int argc, char **argv)
 		rc = 2;
 	if (atomic_load(&st.fatal))
 		rc = 2;
+	/* Only a clean exit vouches that every seq up to last_seq is on disk. */
+	if (rc == 0 && seqmark_save(&st, last_seq, 1) != 0)
+		logmsg("seqmark left at \"run\"; the next new boot will report a SEQ_GAP it didn't need");
+	dir_close(&st);
 	closelog();
 	logmsg("exit %d (next_seq %" PRIu64 ")", rc, last_seq);
 	return rc;
