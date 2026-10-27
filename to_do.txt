@@ -64,6 +64,9 @@ Mechanism D (plog, done) already covers "menu mechanism live" once the sampler f
 Sampler: plant-sampler  [Q]   (SCHED_OTHER userspace, per the doc)  (changed)
 [ ] T1 reader: timerfd 1 Hz; ADS1115 single-shot read (0x48) and BME280 read (0x76,
     ~0.2 Hz) through ioctl(I2C_RDWR); poll() the GPIO27 button for edge events.
+    In progress 2026-10-27: sampler claimed; i2c-dev wrapper, ADS1115 and BME280 drivers
+    + fake-i2c tests (test_ads1115, test_bme280; not in the Makefile yet). Button,
+    timerfd/poll loop and ADC_TIMEOUT/I2C_BUS_STUCK logging next.
 [ ] T2 10 s aggregator: mean/min/max per window, range/flat validity checks, push a 32 B
     record into the shm ring (0.1 Hz). Drop + count if the ring is full.
 [ ] T3 heartbeat 1 Hz (only while T1 makes progress); EPIPE -> exit 0.
