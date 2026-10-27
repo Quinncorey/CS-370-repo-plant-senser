@@ -41,17 +41,22 @@ _Static_assert(offsetof(struct pm_gap, flags) == offsetof(struct pm_agg, flags),
 
 /* pm_event.kind */
 #define PM_EV_BUTTON  1u           /* "I watered it" press on GPIO27 (debounced, rate-limited) */
+#define PM_EV_BOOT    2u           /* store: first start after a new kernel boot */
+
+/* pm_event.detail for PM_EV_BOOT */
+#define PM_BOOT_CLEAN 0x01u        /* the previous run shut down cleanly (no SEQ_GAP) */
 
 /*
- * Payload of a PLOG_F_EVENT record. The sampler pushes it into the ring as
- * soon as the edge arrives (not at the next 10 s window), so it reaches the
- * analyzer through the log like everything else (ruling 3).
+ * Payload of a PLOG_F_EVENT record. BUTTON: the sampler pushes it into the
+ * ring as soon as the edge arrives (not at the next 10 s window), so it
+ * reaches the analyzer through the log like everything else (ruling 3).
+ * BOOT: the store appends it itself on a new boot, after any SEQ_GAP skip.
  */
 struct pm_event {
-	uint64_t ts_ns;        /* GPIO line-event timestamp_ns (CLOCK_MONOTONIC): eval #7 start */
+	uint64_t ts_ns;        /* CLOCK_MONOTONIC ns: GPIO line-event timestamp (eval #7 start), or store start for BOOT */
 	uint16_t boot;
 	uint8_t  kind;         /* PM_EV_* */
-	uint8_t  rsvd0;
+	uint8_t  detail;       /* kind-specific: PM_BOOT_* for BOOT, 0 for BUTTON */
 	uint16_t rsvd1;
 	uint8_t  flags;        /* PS_F_*: same offset as pm_agg.flags */
 	uint8_t  rsvd2;
