@@ -1,55 +1,62 @@
-/* plant-sampler.c: T1 reader/poll, T2 10 s aggregator, T3 heartbeat
+/* plant-sampler.c: T1 reader, T2 10 s aggregator, T3 heartbeat
  *
- * PLAN (not implemented yet). Owner: Quinn. Producer side of mechanism F (shm ring).
+ * PLAN (not implemented yet). Owner: Quinn (capture). Producer side of the shm ring.
  *
- * usage (planned): plant-sampler [-D dev] [-S]
- *   -S  synthesize samples instead of reading /dev/plantsense (all flagged PS_F_SYNTH),
- *       same idea as plant-store -S, so the pipeline runs off-Pi and in tests.
+ * usage (planned): plant-sampler [-I i2c_dev] [-G gpiochip] [-c plants.db] [-S] [-v]
+ *   -I  I2C bus (default /dev/i2c-1)
+ *   -G  GPIO chip holding GPIO27 (Pi 5: gpiochip0 or gpiochip4 depending on the
+ *       kernel; confirm with gpioinfo on the board)
+ *   -c  plants.db for the soil calibration (raw_dry/raw_wet), opened read-only
+ *   -S  synthesize readings instead of touching I2C/GPIO (every record PS_F_SYNTH),
+ *       so the pipeline runs off-Pi and in tests
+ *   -v  print each 1 Hz reading (bring-up only)
  *
- * In:  /dev/plantsense, struct ps_sample (plantmon_uapi.h)
- * Out: every raw sample  -> shm ring "/plantmon-ring" (ring.h)  -> plant-store
- *      one summary / 10 s -> POSIX mqueue (proto.h, Larry's)    -> plant-analyzer
+ * In:  ADS1115 (0x48) and BME280 (0x76) through ioctl(I2C_RDWR) on the stock i2c-dev
+ *      driver; the GPIO27 button through the GPIO v2 chardev (line events). No kernel
+ *      module and no ADC interrupt: ALERT/RDY is not wired (ruling 1, 2026-10-24).
+ * Out: 32 B plog_rec (plantmon_uapi.h) into the shm ring "/plantmon-ring" (ring.h):
+ *      one pm_agg per 10 s window, plus one pm_event per accepted button press.
+ *      crc/magic/seq stay zero; plant-store stamps them.
  *
- *  T1  reader: poll() on the device (1 s timeout so stop requests are noticed), read()
- *      in whole records, ring_push() each one. Why: the store must get every raw sample
- *      for the crash-consistent log. If the ring is full, ring_push drops and bumps
- *      overruns itself; the sampler only logs it (rate-limited). Detects timestamp gaps
- *      (> 2x the period) and logs SEQ_GAP from=... to=...
- *      Also hands each sample to T2 through a small mutex-protected per-channel buffer.
- *  T2  aggregator, every 10 s: per channel and kind, mean + min/max over the window, then
- *      a validity check before anything reaches the analyzer:
- *        stuck at an ADC rail, or outside the calibrated dry..wet span
- *        widened by 5 % of the span on each side                     -> reason=range
- *        min == max over 2 windows in a row (20 s; one could be luck) -> reason=flat
- *        no calibration row for the channel                           -> reason=uncalibrated
- *      An invalid soil reading is sent marked invalid (PS_F_SOIL_INVALID), not dropped,
- *      so the analyzer can say "probe fault"; the BME280 keeps logging.
- *      Log: SENSOR_FAULT soil reason=range|flat|uncalibrated value=... (uncalibrated once).
- *      Calibration (decided 2026-10-24): raw_dry/raw_wet come from the plants.db
- *      calibration table (plantdb_load_profiles), opened read-only at startup and re-read
- *      on SIGHUP. Not a config file: the M4 two-point calibration writes that table, and
- *      two sources could disagree. The sampler must have it because the record stores
- *      soil as 0.01 % of range.
- *      Why 10 s: smooths 1 Hz ADC noise and keeps mq traffic tiny.
- *  T3  heartbeat: hb_init() in main before threads start, hb_beat() every HB_PERIOD_S.
- *      Only beat while T1 has made progress in the last few seconds (like plant-store's
- *      HB_STALL_S), so a hung reader gets restarted. EPIPE -> clean shutdown, exit 0.
+ *  T1  reader: timerfd (CLOCK_MONOTONIC, 1 s absolute) + poll() on it and the GPIO line
+ *      fd. Each tick: stamp CLOCK_MONOTONIC (eval #1), ADS1115 single-shot read (poll
+ *      the OS bit to a deadline), and on every 5th tick a BME280 forced measurement,
+ *      read on the next tick so T1 never blocks on the chip. Readings go into a
+ *      mutex-protected window accumulator (sum/min/max/count, no allocation).
+ *      Button: no kernel debounce, so timestamp_ns is the true first edge (eval #7).
+ *      Edges within ~50 ms of an accepted press -> reason=bounce; more than ~10
+ *      presses/day -> reason=rate. Accepted presses are handed to T2.
+ *      Bus faults: retry once in the tick, then mark the reading missing. Both devices
+ *      failing together = bus stuck: close + reopen the bus and re-probe, retried
+ *      every 10 s. Userspace can't clock SCL while the stock driver owns the pins.
+ *  T2  aggregator, the ring's ONLY producer (ring.h is single-producer): every 10 s
+ *      it swaps out the window, computes means and the soil spread, runs the validity
+ *      checks and ring_push()es one pm_agg. Woken early (condvar) to push a button
+ *      pm_event at once. Ring full: ring_push drops and bumps overruns; T2 logs
+ *      RING_FULL dropped=N (rate-limited).
+ *        soil outside the calibrated dry..wet span (widened 5 %) or at a rail -> range
+ *        min == max over 2 windows in a row                               -> flat
+ *      Invalid soil is sent with PS_F_SOIL_INVALID, not dropped; a missing or
+ *      out-of-range BME280 sets PS_F_BME_INVALID. Calibration comes from plants.db
+ *      at startup and on SIGHUP (plantdb_load_profiles), never from a second source.
+ *  T3  heartbeat: hb_init() in main before the threads start, hb_beat() every
+ *      HB_PERIOD_S, but only while T1's progress counter moves, so a hung reader gets
+ *      restarted. EPIPE -> clean shutdown, exit 0.
  *
- * Flags: PS_F_SYNTH / PS_F_REPLAY / PS_F_TIME_UNSYNCED copied unchanged into the ring and
- * OR'd into each summary, so synthesized data stays labeled everywhere (CLAUDE.md rule).
+ * Ring lifecycle: the sampler creates, reuses or replaces "/plantmon-ring" exactly as
+ * ring.h describes; the supervisor unlinks it.
  *
- * Shutdown (SIGTERM/SIGINT or heartbeat EPIPE): set stop, join threads, munmap the ring,
- * mq_close, close the device and the hb fd. No fd survives to the next restart.
+ * Log lines: SENSOR_FAULT soil reason=range|flat value=...;
+ *   SENSOR_FAULT bme280 reason=nack|id|range; ADC_TIMEOUT count=N / ADC_RECOVERED;
+ *   I2C_BUS_STUCK / I2C_RECOVERY ok|failed; BUTTON_IGNORED reason=bounce|rate;
+ *   RING_FULL dropped=N. Synth runs tag their lines [SYNTH].
+ *
+ * Shutdown (SIGTERM/SIGINT or heartbeat EPIPE): set stop, join threads, munmap the
+ * ring, close the timerfd, GPIO line, I2C bus and hb fds. Every fd is O_CLOEXEC, so
+ * none survives to the next restart.
  * Exit codes (same as plant-store): 0 clean, 1 startup failure, 2 runtime I/O failure.
  *
- * TODO decide:
- *  - mq message layout (proto.h says "8 B" but nothing is defined; Larry's file).
- *  - who creates/sizes/unlinks the shm ring: sampler (producer) or store? Check what
- *    plant-store.c already does when it attaches.
- *  - mq name, depth and msgsize (system/90-plantmon-mqueue.conf, Larry drafts).
- *  - mq full (analyzer dead): drop the summary (mq_timedsend 0) and count it.
- *
- * Done when: runs under the supervisor with -S, the store logs its samples, the analyzer
- * gets one summary per 10 s, killing it gives RESTART plant-sampler with no lost records
- * (kfifo covers the gap), and make asan / valgrind show no leaks.
+ * Done when: under the supervisor (or standalone with -S) the store logs one record
+ * per 10 s and every button press, kill -9 gives RESTART plant-sampler with only the
+ * open window lost, and make test / asan / memcheck are clean.
  */
