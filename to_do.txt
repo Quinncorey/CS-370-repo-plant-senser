@@ -60,6 +60,9 @@ file and the Pi 5 driver names from dmesg.)
 M3 (Week 10): CHECKPOINT DEMO
 Both sensors through the real pipeline into real storage, one menu mechanism live.
 Mechanism D (plog, done) already covers "menu mechanism live" once the sampler feeds it.
+Off-Pi proof 2026-10-27: test_pipeline runs plant-sampler -S -> shm ring -> plant-store
+-> plog on disk (SYNTH, labeled). Still needed: the same run with real sensors on the
+Pi (Larry has the board).
 ----------------------------------------------------------------------------------------
 Sampler: plant-sampler  [Q]   (SCHED_OTHER userspace, per the doc)  (changed)
 [x] T2 10 s aggregator: mean/min/max per window, range/flat validity checks, push a 32 B
@@ -68,14 +71,23 @@ Sampler: plant-sampler  [Q]   (SCHED_OTHER userspace, per the doc)  (changed)
     outside span +-5 %, flat = one window all equal), ring_prod.c (create/reuse/replace),
     T2 thread = sole ring producer (presses first, drains on stop), calibration from
     plants.db (-c; exit 1 without it except -v; SIGHUP reload), -r for tests. Tests:
-    test_agg, test_ring_prod, test_sampler_t1 (records in the ring + reuse on restart).
+    test_agg, test_ring_prod, test_sampler (records in the ring + reuse on restart).
     Real soil values and a real press in the ring still need the Pi run.
-[ ] T3 heartbeat 1 Hz (only while T1 makes progress); EPIPE -> exit 0.
-[ ] -S synth mode (PS_F_SYNTH), so the pipeline runs off-Pi and in tests.
-[ ] Clean shutdown: no fds survive a restart; exit codes 0/1/2.
-    Partly done 2026-10-27: sigwait in main, all fds O_CLOEXEC and closed, ring
-    munmapped, T1 then T2 joined (T2 drains first); exit 0/1/2 checked by
-    test_sampler_t1. Still open: T3 join and heartbeat EPIPE -> exit 0.
+[x] T3 heartbeat 1 Hz (only while T1 makes progress); EPIPE -> exit 0.
+    Done 2026-10-27 (off-Pi): hb_init first thing (beat 0 at once; bad PLANTMON_HB_FD
+    exits 1), beats withheld after 3 s without a T1 tick (bus stuck still beats: T1
+    ticks), EPIPE -> "supervisor gone" -> exit 0. test_sampler checks beat order/pid,
+    supervisor gone, SIGTERM + EOF on the pair, bad fd. Not tested: the stall path
+    (needs a hung T1; eval #4's SIGSTOP runs cover it once the supervisor exists).
+[x] -S synth mode (PS_F_SYNTH), so the pipeline runs off-Pi and in tests.
+    Done 2026-10-27: synth.c (seeded drying cycle 85 % -> 20 % of span, -P secs,
+    synthetic watering -> button event, triangle-wave temp/RH), no I2C/GPIO touched,
+    PS_F_SYNTH on every record and [SYNTH] on every log line; -S needs calibration.
+    plant-store -r for tests. Tests: test_synth, test_sampler (-S case), test_pipeline.
+[x] Clean shutdown: no fds survive a restart; exit codes 0/1/2.
+    Done 2026-10-27: sigwait in main, all fds O_CLOEXEC and closed, ring munmapped,
+    T1 -> T2 (drains first) -> T3 joined, hb fd closed; exit 0/1/2 and no leaked fds
+    checked by test_sampler (EOF on its stderr and on the heartbeat pair).
 [x] Failure log lines: SENSOR_FAULT soil reason=range|flat; SENSOR_FAULT bme280
     reason=nack|id|range; BUTTON_IGNORED reason=bounce|rate (debounce, > ~10 presses/day);
     ADC_TIMEOUT/ADC_RECOVERED and I2C_BUS_STUCK/I2C_RECOVERY from T1 (were the cut
@@ -84,10 +96,10 @@ Sampler: plant-sampler  [Q]   (SCHED_OTHER userspace, per the doc)  (changed)
     soil|bme280, BUTTON_PRESS, BUTTON_UNAVAILABLE, BUTTON_EVENTS_LOST, TICK_MISSED,
     RING_FULL cleared, T2_BEHIND, CALIBRATION_MISSING / CALIBRATION_RELOAD_FAILED
     (all in DESIGN.md's failure table). Hardware-triggered ones are confirmed in the Pi run.
-[ ] Tests (ring producer, aggregator, heartbeat) + Makefile target.
-    Partly done 2026-10-27: Makefile builds plant-sampler; test_ads1115, test_bme280,
-    test_button, test_agg, test_ring_prod, test_sampler_t1 run in make test / asan /
-    memcheck. Still open: heartbeat test (with T3).
+[x] Tests (ring producer, aggregator, heartbeat) + Makefile target.
+    Done 2026-10-27: Makefile builds plant-sampler; test_ads1115, test_bme280,
+    test_button, test_agg, test_ring_prod, test_sampler (T1/T2/T3 as a process) run in
+    make test / asan / memcheck.
 
 Store: plant-store  [Q]   (D is done; the new pieces are below)
 [x] Send the 8 B summary to the analyzer over the mq after each append.  [Q], proto.h by L  (changed)

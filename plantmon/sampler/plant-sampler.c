@@ -1,9 +1,9 @@
 /* plant-sampler.c: T1 reader, T2 10 s aggregator, T3 heartbeat
  *
- * T1, T2, calibration (-c, SIGHUP) and ring setup are implemented; T3 and -S are
- * still PLAN. Owner: Quinn (capture). Producer side of the shm ring.
+ * T1, T2, T3, -S, calibration (-c, SIGHUP) and ring setup are implemented.
+ * Owner: Quinn (capture). Producer side of the shm ring.
  *
- * usage: plant-sampler [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring] [-v]  (planned: [-S])
+ * usage: plant-sampler [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring] [-S [-P secs]] [-v]
  *   -I  I2C bus (default /dev/i2c-1)
  *   -G  GPIO chip holding GPIO27 (Pi 5: gpiochip0 or gpiochip4 depending on the
  *       kernel; confirm with gpioinfo on the board)
@@ -12,7 +12,11 @@
  *       except with -v (bring-up: runs uncalibrated, ring disabled)
  *   -r  shm ring name (default RING_SHM_NAME); tests use a private one
  *   -S  synthesize readings instead of touching I2C/GPIO (every record PS_F_SYNTH),
- *       so the pipeline runs off-Pi and in tests
+ *       so the pipeline runs off-Pi and in tests; every log line ends in [SYNTH].
+ *       Needs the calibration (the curve lives inside its span), even with -v. On
+ *       SIGHUP the curve keeps its startup span (T1 owns it; no lock for a test mode).
+ *   -P  -S drying-cycle length in seconds (default 600): wet -> dry, then a
+ *       synthetic watering + button event
  *   -v  print each 1 Hz reading (bring-up only)
  *
  * In:  ADS1115 (0x48) and BME280 (0x76) through ioctl(I2C_RDWR) on the stock i2c-dev
@@ -84,9 +88,11 @@
 #include "agg.h"
 #include "bme280.h"
 #include "button.h"
+#include "heartbeat.h"
 #include "i2c.h"
 #include "plantdb.h"
 #include "ring_prod.h"
+#include "synth.h"
 
 #define DEFAULT_GPIOCHIP  "/dev/gpiochip0"  /* Pi 5: 0 or 4 depending on the kernel; confirm with gpioinfo */
 #define DEFAULT_DB        "/var/lib/plantmon/plants.db"  /* install.sh's $STATE */
@@ -97,6 +103,12 @@
 #define DONE_MAX          2u    /* closed windows T2 hasn't taken yet */
 #define PRESS_MAX         8u    /* button events T2 hasn't taken yet */
 #define RING_LOG_EVERY_S  60    /* repeat RING_FULL at most once a minute */
+#define HB_STALL_S        3u    /* withhold beats once T1 has been idle this long */
+#define SYNTH_CYCLE_DEFAULT  600u
+#define SYNTH_CYCLE_MAX      604800u   /* one week */
+#define SYNTH_SEED           1u
+
+static int log_synth;  /* -S: every line ends in [SYNTH] (set before the first line) */
 
 struct closed_win {
 	struct agg_window w;
@@ -112,6 +124,9 @@ struct sampler {
 	struct plant_profile soil_cal;  /* plants.db raw_dry/raw_wet for AIN0 */
 	int calibrated;
 	struct pm_ring *ring;    /* NULL in an uncalibrated -v bring-up run */
+	int synth;               /* -S: readings come from syn, not I2C/GPIO */
+	uint32_t synth_cycle;    /* -P */
+	struct synth syn;        /* T1 only; its span is fixed at startup */
 	struct agg_window win;   /* the open window, filled by T1 */
 	struct closed_win done[DONE_MAX];
 	unsigned done_n;
@@ -134,7 +149,7 @@ struct sampler {
 	unsigned bounces;        /* bounce edges since the last tick, logged as one line */
 	atomic_int stop;
 	atomic_int fatal;
-	atomic_uint_fast64_t progress;  /* tick count, for T3's heartbeat (planned) */
+	atomic_uint_fast64_t progress;  /* tick count, watched by T3 */
 };
 
 static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -147,6 +162,8 @@ static void logmsg(const char *fmt, ...)
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
+	if (log_synth)
+		fputs(" [SYNTH]", stderr);
 	fputc('\n', stderr);
 }
 
@@ -299,6 +316,19 @@ static void enqueue(struct sampler *s, void *q, unsigned *n, unsigned max, size_
 	(*n)++;
 }
 
+/* Hands a press to T2 (no-op in a bring-up run, which has no ring). */
+static void queue_press(struct sampler *s, uint64_t ts_ns)
+{
+	struct pm_event ev = { .ts_ns = ts_ns, .kind = PM_EV_BUTTON };
+
+	if (!s->ring)
+		return;
+	pthread_mutex_lock(&s->lock);
+	enqueue(s, s->press, &s->press_n, PRESS_MAX, sizeof(ev), &ev);
+	pthread_cond_signal(&s->wake);
+	pthread_mutex_unlock(&s->lock);
+}
+
 static void tick(struct sampler *s)
 {
 	struct timespec now;
@@ -312,14 +342,31 @@ static void tick(struct sampler *s)
 		logmsg("BUTTON_IGNORED reason=bounce count=%u", s->bounces);
 		s->bounces = 0;
 	}
-	if (s->i2c < 0 && s->ticks % BUS_RETRY_S == 0)
-		bus_recover(s);
-	if (s->i2c >= 0) {
-		soil_rc = soil_read(s, &raw);
-		bme_rc = bme_tick(s, &rd, &have_bme);
-		/* Both chips failing on the bus in one tick: treat the bus as stuck. */
-		if (bus_err(soil_rc) && bus_err(bme_rc))
-			bus_down(s);
+	if (s->synth) {
+		struct synth_tick st;
+
+		synth_next(&s->syn, &st);
+		raw = st.soil_raw;
+		soil_rc = 0;
+		have_bme = st.have_bme;
+		rd.temp = st.temp;
+		rd.rh = st.rh;
+		if (st.watered) {
+			uint64_t ts = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+
+			logmsg("BUTTON_PRESS ts_ns=%" PRIu64 " (synth watering)", ts);
+			queue_press(s, ts);
+		}
+	} else {
+		if (s->i2c < 0 && s->ticks % BUS_RETRY_S == 0)
+			bus_recover(s);
+		if (s->i2c >= 0) {
+			soil_rc = soil_read(s, &raw);
+			bme_rc = bme_tick(s, &rd, &have_bme);
+			/* Both chips failing on the bus in one tick: treat the bus as stuck. */
+			if (bus_err(soil_rc) && bus_err(bme_rc))
+				bus_down(s);
+		}
 	}
 	if (s->ring) {  /* NULL in a bring-up run: no window, no T2 */
 		pthread_mutex_lock(&s->lock);
@@ -345,7 +392,7 @@ static void tick(struct sampler *s)
 			printf(" soil=missing");
 		if (have_bme)
 			printf(" temp_c=%.2f rh=%.2f", rd.temp / 100.0, rd.rh / 100.0);
-		putchar('\n');
+		puts(s->synth ? " [SYNTH]" : "");
 		fflush(stdout);
 	}
 	atomic_fetch_add(&s->progress, 1);
@@ -381,14 +428,7 @@ static void on_button(struct sampler *s)
 		switch (button_filter_edge(&s->bf, &e[i])) {
 		case BUTTON_PRESS:
 			logmsg("BUTTON_PRESS ts_ns=%" PRIu64, e[i].ts_ns);
-			if (s->ring) {  /* to T2, which pushes it at once */
-				struct pm_event ev = { .ts_ns = e[i].ts_ns, .kind = PM_EV_BUTTON };
-
-				pthread_mutex_lock(&s->lock);
-				enqueue(s, s->press, &s->press_n, PRESS_MAX, sizeof(ev), &ev);
-				pthread_cond_signal(&s->wake);
-				pthread_mutex_unlock(&s->lock);
-			}
+			queue_press(s, e[i].ts_ns);  /* to T2, which pushes it at once */
 			break;
 		case BUTTON_RATE:
 			logmsg("BUTTON_IGNORED reason=rate ts_ns=%" PRIu64, e[i].ts_ns);
@@ -427,6 +467,53 @@ static void *reader(void *arg)
 			die_async(s);
 			break;
 		}
+	}
+	return NULL;
+}
+
+/* Sleeps up to secs, waking early if stop is set. */
+static void nap(struct sampler *s, unsigned secs)
+{
+	struct timespec ts = { 0, 100 * 1000000L };
+
+	for (unsigned i = 0; i < secs * 10 && !atomic_load(&s->stop); i++)
+		nanosleep(&ts, NULL);
+}
+
+/* T3: beat once a second while T1 makes progress, so a hung reader stops the beats
+ * and the supervisor restarts us. A stuck bus doesn't count: T1 still ticks, and a
+ * restart wouldn't fix hardware. Supervisor gone (EPIPE): clean exit 0. */
+static void *heartbeat(void *arg)
+{
+	struct sampler *s = arg;
+	uint_fast64_t seen = atomic_load(&s->progress);
+	unsigned idle_s = 0;
+
+	while (!atomic_load(&s->stop)) {
+		uint_fast64_t p;
+
+		nap(s, HB_PERIOD_S);
+		if (atomic_load(&s->stop))
+			break;
+		p = atomic_load(&s->progress);
+		if (p != seen) {
+			seen = p;
+			idle_s = 0;
+		} else if (++idle_s >= HB_STALL_S) {
+			if (idle_s == HB_STALL_S)
+				logmsg("reader idle %us; withholding heartbeat", idle_s);
+			continue;
+		}
+		if (hb_beat() == 0)
+			continue;
+		if (errno == EPIPE) {
+			logmsg("supervisor gone; shutting down");
+			kill(getpid(), SIGTERM);  /* clean exit 0, not fatal */
+		} else {
+			logmsg("heartbeat send: %s", strerror(errno));
+			die_async(s);
+		}
+		break;
 	}
 	return NULL;
 }
@@ -484,6 +571,7 @@ static void *aggregator(void *arg)
 	unsigned nd, np;
 	uint64_t behind;
 	int32_t mean;
+	uint8_t label = s->synth ? PS_F_SYNTH : 0;  /* set before T2 starts, read-only after */
 
 	pthread_mutex_lock(&s->lock);
 	for (;;) {
@@ -511,11 +599,13 @@ static void *aggregator(void *arg)
 			memset(&rec, 0, sizeof(rec));
 			rec.flags = PLOG_F_EVENT;
 			rec.ev = press[i];
+			rec.ev.flags |= label;
 			push_rec(s, &rec);
 		}
 		for (unsigned i = 0; i < nd; i++) {
 			memset(&rec, 0, sizeof(rec));  /* flags 0 = pm_agg; crc/magic/seq: the store's */
 			soil_status(s, agg_close(&done[i].w, &cal, done[i].mono_s, &rec.agg, &mean), mean);
+			rec.agg.flags |= label;
 			push_rec(s, &rec);
 		}
 		pthread_mutex_lock(&s->lock);
@@ -589,15 +679,18 @@ int main(int argc, char **argv)
 {
 	struct sampler s = { .i2c_dev = I2C_DEFAULT_DEV, .gpiochip = DEFAULT_GPIOCHIP,
 			     .db_path = DEFAULT_DB, .ring_name = RING_SHM_NAME,
-			     .lock = PTHREAD_MUTEX_INITIALIZER, .i2c = -1, .tfd = -1, .btn = -1 };
+			     .lock = PTHREAD_MUTEX_INITIALIZER, .synth_cycle = SYNTH_CYCLE_DEFAULT,
+			     .i2c = -1, .tfd = -1, .btn = -1 };
 	struct itimerspec its = { .it_interval = { 1, 0 } };
 	enum ring_open_how how;
 	pthread_condattr_t ca;
 	sigset_t set;
-	pthread_t t1, t2;
-	int opt, sig, rc, ret = 1, cond_ok = 0, t2_started = 0;
+	pthread_t t1, t2, t3;
+	unsigned long ul;
+	char *end;
+	int opt, sig, rc, ret = 1, cond_ok = 0, t2_started = 0, t3_started = 0, hb;
 
-	while ((opt = getopt(argc, argv, "I:G:c:r:v")) != -1) {
+	while ((opt = getopt(argc, argv, "I:G:c:r:SP:v")) != -1) {
 		switch (opt) {
 		case 'I':
 			s.i2c_dev = optarg;
@@ -611,12 +704,25 @@ int main(int argc, char **argv)
 		case 'r':
 			s.ring_name = optarg;
 			break;
+		case 'S':
+			s.synth = log_synth = 1;
+			break;
+		case 'P':
+			errno = 0;
+			ul = strtoul(optarg, &end, 10);
+			if (errno || end == optarg || *end || *optarg == '-' ||
+			    ul < 2 || ul > SYNTH_CYCLE_MAX) {
+				fprintf(stderr, "-P: want 2..%u seconds, got %s\n", SYNTH_CYCLE_MAX, optarg);
+				return 1;
+			}
+			s.synth_cycle = (uint32_t)ul;
+			break;
 		case 'v':
 			s.verbose = 1;
 			break;
 		default:
-			fprintf(stderr, "usage: %s [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring] [-v]\n",
-				argv[0]);
+			fprintf(stderr, "usage: %s [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring]"
+				" [-S [-P secs]] [-v]\n", argv[0]);
 			return 1;
 		}
 	}
@@ -630,16 +736,22 @@ int main(int argc, char **argv)
 		logmsg("pthread_sigmask: %s", strerror(rc));
 		return 1;
 	}
+	/* Before anything else, so beat 0 reaches the supervisor right away. */
+	if ((hb = hb_init()) < 0) {
+		logmsg("heartbeat fd from %s: %s", HB_ENV, strerror(errno));
+		return 1;
+	}
+	logmsg("heartbeat %s", hb ? "enabled" : "disabled (no " HB_ENV ")");
 	/* A CLOCK_MONOTONIC condvar, so an NTP step can't stretch T2's timed wait. */
 	if ((rc = pthread_condattr_init(&ca)) != 0) {
 		logmsg("pthread_condattr_init: %s", strerror(rc));
-		return 1;
+		goto out;
 	}
 	if ((rc = pthread_condattr_setclock(&ca, CLOCK_MONOTONIC)) != 0 ||
 	    (rc = pthread_cond_init(&s.wake, &ca)) != 0) {
 		logmsg("condvar setup: %s", strerror(rc));
 		pthread_condattr_destroy(&ca);
-		return 1;
+		goto out;
 	}
 	pthread_condattr_destroy(&ca);
 	cond_ok = 1;
@@ -648,7 +760,7 @@ int main(int argc, char **argv)
 	if (load_calibration(s.db_path, &s.soil_cal) == 0) {
 		s.calibrated = 1;
 		log_cal("CALIBRATION", &s.soil_cal);
-	} else if (!s.verbose) {
+	} else if (!s.verbose || s.synth) {  /* -S's curve lives inside the span */
 		logmsg("no usable calibration in %s; calibrate first (raw values: run with -v)", s.db_path);
 		goto out;
 	} else {
@@ -663,16 +775,21 @@ int main(int argc, char **argv)
 		       how == RING_REUSED ? "reused" : "replaced");
 	}
 
-	if ((rc = i2c_open(s.i2c_dev)) < 0) {
-		logmsg("open %s: %s", s.i2c_dev, strerror(-rc));
-		goto out;
+	if (s.synth) {  /* no I2C, no GPIO: T1 reads from syn */
+		synth_init(&s.syn, SYNTH_SEED, s.synth_cycle, s.soil_cal.raw_dry, s.soil_cal.raw_wet);
+		logmsg("SYNTH: readings are generated, not measured (cycle=%us)", s.synth_cycle);
+	} else {
+		if ((rc = i2c_open(s.i2c_dev)) < 0) {
+			logmsg("open %s: %s", s.i2c_dev, strerror(-rc));
+			goto out;
+		}
+		s.i2c = rc;
+		bme_probe(&s);  /* a missing BME280 is logged and re-probed, not fatal */
+		if ((rc = button_open(s.gpiochip, BUTTON_GPIO_LINE)) < 0)
+			logmsg("BUTTON_UNAVAILABLE chip=%s err=%s", s.gpiochip, strerror(-rc));
+		else
+			s.btn = rc;
 	}
-	s.i2c = rc;
-	bme_probe(&s);  /* a missing BME280 is logged and re-probed, not fatal */
-	if ((rc = button_open(s.gpiochip, BUTTON_GPIO_LINE)) < 0)
-		logmsg("BUTTON_UNAVAILABLE chip=%s err=%s", s.gpiochip, strerror(-rc));
-	else
-		s.btn = rc;
 
 	if ((s.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC)) < 0) {
 		logmsg("timerfd_create: %s", strerror(errno));
@@ -698,8 +815,14 @@ int main(int argc, char **argv)
 			t2_started = 1;
 		}
 	}
-	logmsg("started i2c=%s gpiochip=%s button=%s", s.i2c_dev, s.gpiochip,
-	       s.btn >= 0 ? "ok" : "unavailable");
+	if ((rc = pthread_create(&t3, NULL, heartbeat, &s)) != 0) {
+		logmsg("pthread_create heartbeat: %s", strerror(rc));
+		die_async(&s);  /* no heartbeat = unsupervisable: stop, exit 2 */
+	} else {
+		t3_started = 1;
+	}
+	logmsg("started i2c=%s gpiochip=%s button=%s", s.synth ? "synth" : s.i2c_dev,
+	       s.synth ? "none" : s.gpiochip, s.btn >= 0 ? "ok" : "unavailable");
 	for (;;) {
 		if ((rc = sigwait(&set, &sig)) != 0) {
 			logmsg("sigwait: %s; shutting down", strerror(rc));
@@ -720,6 +843,8 @@ int main(int argc, char **argv)
 		if ((rc = pthread_join(t2, NULL)) != 0)
 			logmsg("pthread_join aggregator: %s", strerror(rc));
 	}
+	if (t3_started && (rc = pthread_join(t3, NULL)) != 0)
+		logmsg("pthread_join heartbeat: %s", strerror(rc));
 	ret = atomic_load(&s.fatal) ? 2 : 0;
 out:
 	if (s.ring && (rc = ring_prod_close(s.ring)) < 0)
@@ -730,6 +855,8 @@ out:
 	close_fd(&s.tfd, "timerfd");
 	if (cond_ok)
 		pthread_cond_destroy(&s.wake);
+	if (hb_close() != 0)
+		logmsg("close heartbeat fd: %s", strerror(errno));
 	logmsg("exit %d", ret);
 	return ret;
 }

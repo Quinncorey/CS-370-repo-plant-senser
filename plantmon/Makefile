@@ -21,12 +21,13 @@ PLOG_OBJS := $(BUILD)/store/plog.o $(BUILD)/include/crc32.o
 DB_OBJS   := $(BUILD)/store/plantdb.o
 HB_OBJS   := $(BUILD)/include/heartbeat.o
 SAMPLER_OBJS := $(BUILD)/sampler/i2c.o $(BUILD)/sampler/ads1115.o $(BUILD)/sampler/bme280.o $(BUILD)/sampler/button.o \
-                $(BUILD)/sampler/agg.o $(BUILD)/sampler/ring_prod.o
+                $(BUILD)/sampler/agg.o $(BUILD)/sampler/ring_prod.o $(BUILD)/sampler/synth.o
 TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_plantdb $(BUILD)/bin/crashsim $(BUILD)/bin/test_heartbeat \
              $(BUILD)/bin/test_store_hb $(BUILD)/bin/test_store_mq $(BUILD)/bin/test_store_clock $(BUILD)/bin/test_store_boot \
              $(BUILD)/bin/plant-store-fault $(BUILD)/bin/test_store_fault \
-             $(BUILD)/bin/test_ads1115 $(BUILD)/bin/test_bme280 $(BUILD)/bin/test_button $(BUILD)/bin/test_sampler_t1 \
-             $(BUILD)/bin/test_agg $(BUILD)/bin/test_ring_prod
+             $(BUILD)/bin/test_ads1115 $(BUILD)/bin/test_bme280 $(BUILD)/bin/test_button $(BUILD)/bin/test_sampler \
+             $(BUILD)/bin/test_agg $(BUILD)/bin/test_ring_prod $(BUILD)/bin/test_synth \
+             $(BUILD)/bin/test_pipeline
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
@@ -45,7 +46,7 @@ $(BUILD)/bin/plant-store-fault: $(BUILD)/store/plant-store.o $(PLOG_OBJS) $(HB_O
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $(FAULT_WRAP) $^ $(LDLIBS) -o $@
 
-$(BUILD)/bin/plant-sampler: $(BUILD)/sampler/plant-sampler.o $(SAMPLER_OBJS) $(DB_OBJS)
+$(BUILD)/bin/plant-sampler: $(BUILD)/sampler/plant-sampler.o $(SAMPLER_OBJS) $(DB_OBJS) $(HB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
 
@@ -62,11 +63,19 @@ $(BUILD)/bin/test_button: $(BUILD)/tests/test_button.o $(BUILD)/sampler/button.o
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-$(BUILD)/bin/test_sampler_t1: $(BUILD)/tests/test_sampler_t1.o $(DB_OBJS)
+$(BUILD)/bin/test_sampler: $(BUILD)/tests/test_sampler.o $(DB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
 
 $(BUILD)/bin/test_agg: $(BUILD)/tests/test_agg.o $(BUILD)/sampler/agg.o $(DB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
+
+$(BUILD)/bin/test_pipeline: $(BUILD)/tests/test_pipeline.o $(PLOG_OBJS) $(DB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
+
+$(BUILD)/bin/test_synth: $(BUILD)/tests/test_synth.o $(BUILD)/sampler/synth.o $(BUILD)/sampler/agg.o $(DB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
 
@@ -132,9 +141,11 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_ads1115
 	$(BUILD)/bin/test_bme280
 	$(BUILD)/bin/test_button
-	$(BUILD)/bin/test_sampler_t1 $(BUILD)/bin/plant-sampler data
+	$(BUILD)/bin/test_sampler $(BUILD)/bin/plant-sampler data
 	$(BUILD)/bin/test_agg
 	$(BUILD)/bin/test_ring_prod
+	$(BUILD)/bin/test_synth
+	$(BUILD)/bin/test_pipeline $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler data
 
 asan:
 	$(MAKE) BUILD=build/asan CC=clang SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" test
@@ -158,9 +169,12 @@ memcheck: all $(TESTS)
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_bme280
 	valgrind -q --error-exitcode=1 --leak-check=full --track-fds=yes $(BUILD)/bin/test_button
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
-		$(BUILD)/bin/test_sampler_t1 $(BUILD)/bin/plant-sampler data
+		$(BUILD)/bin/test_sampler $(BUILD)/bin/plant-sampler data
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_agg
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_ring_prod
+	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_synth
+	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
+		$(BUILD)/bin/test_pipeline $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler data
 
 bench: $(BUILD)/bin/bench_plog
 	$(BUILD)/bin/bench_plog
