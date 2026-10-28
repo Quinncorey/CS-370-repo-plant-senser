@@ -62,21 +62,32 @@ Both sensors through the real pipeline into real storage, one menu mechanism liv
 Mechanism D (plog, done) already covers "menu mechanism live" once the sampler feeds it.
 ----------------------------------------------------------------------------------------
 Sampler: plant-sampler  [Q]   (SCHED_OTHER userspace, per the doc)  (changed)
-[ ] T1 reader: timerfd 1 Hz; ADS1115 single-shot read (0x48) and BME280 read (0x76,
-    ~0.2 Hz) through ioctl(I2C_RDWR); poll() the GPIO27 button for edge events.
-    In progress 2026-10-27: sampler claimed; i2c-dev wrapper, ADS1115 and BME280 drivers
-    + fake-i2c tests (test_ads1115, test_bme280; not in the Makefile yet). Button,
-    timerfd/poll loop and ADC_TIMEOUT/I2C_BUS_STUCK logging next.
-[ ] T2 10 s aggregator: mean/min/max per window, range/flat validity checks, push a 32 B
+[x] T2 10 s aggregator: mean/min/max per window, range/flat validity checks, push a 32 B
     record into the shm ring (0.1 Hz). Drop + count if the ring is full.
+    Done 2026-10-27 (off-Pi): agg.c (soil as 0.01 % of span, range = rail or mean
+    outside span +-5 %, flat = one window all equal), ring_prod.c (create/reuse/replace),
+    T2 thread = sole ring producer (presses first, drains on stop), calibration from
+    plants.db (-c; exit 1 without it except -v; SIGHUP reload), -r for tests. Tests:
+    test_agg, test_ring_prod, test_sampler_t1 (records in the ring + reuse on restart).
+    Real soil values and a real press in the ring still need the Pi run.
 [ ] T3 heartbeat 1 Hz (only while T1 makes progress); EPIPE -> exit 0.
 [ ] -S synth mode (PS_F_SYNTH), so the pipeline runs off-Pi and in tests.
 [ ] Clean shutdown: no fds survive a restart; exit codes 0/1/2.
-[ ] Failure log lines: SENSOR_FAULT soil reason=range|flat; SENSOR_FAULT bme280
+    Partly done 2026-10-27: sigwait in main, all fds O_CLOEXEC and closed, ring
+    munmapped, T1 then T2 joined (T2 drains first); exit 0/1/2 checked by
+    test_sampler_t1. Still open: T3 join and heartbeat EPIPE -> exit 0.
+[x] Failure log lines: SENSOR_FAULT soil reason=range|flat; SENSOR_FAULT bme280
     reason=nack|id|range; BUTTON_IGNORED reason=bounce|rate (debounce, > ~10 presses/day);
     ADC_TIMEOUT/ADC_RECOVERED and I2C_BUS_STUCK/I2C_RECOVERY from T1 (were the cut
     kernel module's, ruling 1).
+    Done 2026-10-27 (off-Pi): every line above is logged, plus SENSOR_RECOVERED
+    soil|bme280, BUTTON_PRESS, BUTTON_UNAVAILABLE, BUTTON_EVENTS_LOST, TICK_MISSED,
+    RING_FULL cleared, T2_BEHIND, CALIBRATION_MISSING / CALIBRATION_RELOAD_FAILED
+    (all in DESIGN.md's failure table). Hardware-triggered ones are confirmed in the Pi run.
 [ ] Tests (ring producer, aggregator, heartbeat) + Makefile target.
+    Partly done 2026-10-27: Makefile builds plant-sampler; test_ads1115, test_bme280,
+    test_button, test_agg, test_ring_prod, test_sampler_t1 run in make test / asan /
+    memcheck. Still open: heartbeat test (with T3).
 
 Store: plant-store  [Q]   (D is done; the new pieces are below)
 [x] Send the 8 B summary to the analyzer over the mq after each append.  [Q], proto.h by L  (changed)
@@ -95,8 +106,10 @@ Store: plant-store  [Q]   (D is done; the new pieces are below)
     test_store_boot. Analyzer side (PM_EV_BOOT -> break the 24 h window) is still open [L].
 
 Housekeeping:
-[ ] Minimal build: Makefile `all` includes sampler.
+[x] Minimal build: Makefile `all` includes sampler.  Done 2026-10-27 (Makefile is
+    unclaimed plumbing, edited with Quinn's OK).
 [ ] Keep dmesg / timing / i2cdetect evidence for the PROMPTLOG hardware-loop episode.
+    Waiting on the board (Larry has the Pi); same run as the T1 on-Pi check.
 [ ] Copy out transcripts. Commits "M3: <what>", only from a green state.
 
 
@@ -310,3 +323,13 @@ Decisions and rulings (moved from BEFORE M3, 2026-10-24):
     "# other" branch rule were already fixed.  (2026-10-24)
 [x] Memos: dated note on top of each (text unchanged): both users kept as examples of
     one project, plus what changed since M1.  (2026-10-24)
+[X] T1 reader: timerfd 1 Hz; ADS1115 single-shot read (0x48) and BME280 read (0x76,
+    ~0.2 Hz) through ioctl(I2C_RDWR); poll() the GPIO27 button for edge events.
+    Code done 2026-10-27, NOT yet run on the Pi (Larry has the board): i2c-dev wrapper,
+    ADS1115 (AIN0 assumed), BME280 (probe, forced read on the next tick, Bosch integer
+    compensation), GPIO27 via GPIO v2 (userspace debounce 50 ms + 10/day rate), timerfd
+    1 Hz + poll loop, ADC retry-once, BME280 re-probe, I2C_BUS_STUCK -> reopen every 10 s,
+    -I/-G/-v flags. Tests: test_ads1115, test_bme280, test_button (fake i2c),
+    test_sampler_t1 (real binary on /dev/null). Readings only go to -v and the log until T2.
+    To tick: on-Pi check (i2cdetect 0x48/0x76, gpioinfo chip for GPIO27, BME280 ID 0x60,
+    NACK errno, 60 s -v run with probe dip, breath on BME280, button press).

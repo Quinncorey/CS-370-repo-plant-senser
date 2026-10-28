@@ -1,13 +1,16 @@
 /* plant-sampler.c: T1 reader, T2 10 s aggregator, T3 heartbeat
  *
- * T1 is implemented (M3 step 5); T2, T3, -c and -S are still PLAN.
- * Owner: Quinn (capture). Producer side of the shm ring.
+ * T1, T2, calibration (-c, SIGHUP) and ring setup are implemented; T3 and -S are
+ * still PLAN. Owner: Quinn (capture). Producer side of the shm ring.
  *
- * usage: plant-sampler [-I i2c_dev] [-G gpiochip] [-v]   (planned: [-c plants.db] [-S])
+ * usage: plant-sampler [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring] [-v]  (planned: [-S])
  *   -I  I2C bus (default /dev/i2c-1)
  *   -G  GPIO chip holding GPIO27 (Pi 5: gpiochip0 or gpiochip4 depending on the
  *       kernel; confirm with gpioinfo on the board)
- *   -c  plants.db for the soil calibration (raw_dry/raw_wet), opened read-only
+ *   -c  plants.db for the soil calibration (default /var/lib/plantmon/plants.db),
+ *       opened read-only at startup and on SIGHUP, then closed. Missing: exit 1,
+ *       except with -v (bring-up: runs uncalibrated, ring disabled)
+ *   -r  shm ring name (default RING_SHM_NAME); tests use a private one
  *   -S  synthesize readings instead of touching I2C/GPIO (every record PS_F_SYNTH),
  *       so the pipeline runs off-Pi and in tests
  *   -v  print each 1 Hz reading (bring-up only)
@@ -71,24 +74,53 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "ads1115.h"
+#include "agg.h"
 #include "bme280.h"
 #include "button.h"
 #include "i2c.h"
+#include "plantdb.h"
+#include "ring_prod.h"
 
 #define DEFAULT_GPIOCHIP  "/dev/gpiochip0"  /* Pi 5: 0 or 4 depending on the kernel; confirm with gpioinfo */
+#define DEFAULT_DB        "/var/lib/plantmon/plants.db"  /* install.sh's $STATE */
 #define BME_EVERY         5u    /* ticks between BME280 triggers (~0.2 Hz) */
 #define BUS_RETRY_S       10u   /* reopen interval while the bus is stuck */
 #define ADC_LOG_EVERY     60u   /* repeat ADC_TIMEOUT at most once a minute */
+#define WINDOW_TICKS      10u   /* one pm_agg per 10 s */
+#define DONE_MAX          2u    /* closed windows T2 hasn't taken yet */
+#define PRESS_MAX         8u    /* button events T2 hasn't taken yet */
+#define RING_LOG_EVERY_S  60    /* repeat RING_FULL at most once a minute */
+
+struct closed_win {
+	struct agg_window w;
+	uint32_t mono_s;              /* closing tick's CLOCK_MONOTONIC seconds */
+};
 
 struct sampler {
 	const char *i2c_dev, *gpiochip;
+	const char *db_path, *ring_name;
 	int verbose;
+	pthread_mutex_t lock;    /* guards soil_cal/calibrated and the T1 -> T2 queues */
+	pthread_cond_t wake;     /* T1 -> T2: a window closed or a press was queued */
+	struct plant_profile soil_cal;  /* plants.db raw_dry/raw_wet for AIN0 */
+	int calibrated;
+	struct pm_ring *ring;    /* NULL in an uncalibrated -v bring-up run */
+	struct agg_window win;   /* the open window, filled by T1 */
+	struct closed_win done[DONE_MAX];
+	unsigned done_n;
+	struct pm_event press[PRESS_MAX];
+	unsigned press_n;
+	uint64_t behind;         /* queue entries dropped because T2 fell behind */
+	enum agg_soil soil_state;  /* T2 only: last soil fault logged (OK = none) */
+	uint64_t full_dropped;   /* T2 only: ring_push failures in the current full spell */
+	int64_t full_logged_s;   /* T2 only: when RING_FULL was last logged */
 	int i2c;                 /* bus fd; -1 while the bus is stuck */
 	int tfd;                 /* 1 Hz timerfd */
 	int btn;                 /* GPIO27 line fd; -1 if the button is unavailable */
@@ -251,6 +283,22 @@ static void bus_recover(struct sampler *s)
 	s->i2c = -1;
 }
 
+/* Appends to a fixed queue; when full, drops the oldest (counted in s->behind).
+ * Caller holds s->lock. */
+static void enqueue(struct sampler *s, void *q, unsigned *n, unsigned max, size_t sz,
+		    const void *item)
+{
+	char *base = q;
+
+	if (*n == max) {
+		memmove(base, base + sz, (max - 1) * sz);
+		(*n)--;
+		s->behind++;
+	}
+	memcpy(base + *n * sz, item, sz);
+	(*n)++;
+}
+
 static void tick(struct sampler *s)
 {
 	struct timespec now;
@@ -272,6 +320,21 @@ static void tick(struct sampler *s)
 		/* Both chips failing on the bus in one tick: treat the bus as stuck. */
 		if (bus_err(soil_rc) && bus_err(bme_rc))
 			bus_down(s);
+	}
+	if (s->ring) {  /* NULL in a bring-up run: no window, no T2 */
+		pthread_mutex_lock(&s->lock);
+		if (soil_rc == 0)
+			agg_add_soil(&s->win, raw);
+		if (have_bme)
+			agg_add_bme(&s->win, rd.temp, rd.rh);
+		if (s->ticks % WINDOW_TICKS == 0) {
+			struct closed_win c = { s->win, (uint32_t)now.tv_sec };
+
+			enqueue(s, s->done, &s->done_n, DONE_MAX, sizeof(c), &c);
+			agg_reset(&s->win);
+			pthread_cond_signal(&s->wake);
+		}
+		pthread_mutex_unlock(&s->lock);
 	}
 	if (s->verbose) {  /* bring-up only; stdout errors don't matter here */
 		printf("t=%lld.%03ld tick=%" PRIu64, (long long)now.tv_sec,
@@ -316,8 +379,16 @@ static void on_button(struct sampler *s)
 	}
 	for (int i = 0; i < n; i++) {
 		switch (button_filter_edge(&s->bf, &e[i])) {
-		case BUTTON_PRESS:  /* T2 step: hand to T2 as a pm_event instead */
+		case BUTTON_PRESS:
 			logmsg("BUTTON_PRESS ts_ns=%" PRIu64, e[i].ts_ns);
+			if (s->ring) {  /* to T2, which pushes it at once */
+				struct pm_event ev = { .ts_ns = e[i].ts_ns, .kind = PM_EV_BUTTON };
+
+				pthread_mutex_lock(&s->lock);
+				enqueue(s, s->press, &s->press_n, PRESS_MAX, sizeof(ev), &ev);
+				pthread_cond_signal(&s->wake);
+				pthread_mutex_unlock(&s->lock);
+			}
 			break;
 		case BUTTON_RATE:
 			logmsg("BUTTON_IGNORED reason=rate ts_ns=%" PRIu64, e[i].ts_ns);
@@ -360,16 +431,173 @@ static void *reader(void *arg)
 	return NULL;
 }
 
+static int64_t mono_now_s(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec;
+}
+
+/* ring_push with RING_FULL logging: first drop, then at most once a minute. */
+static void push_rec(struct sampler *s, const struct plog_rec *r)
+{
+	int64_t now;
+
+	if (ring_push(s->ring, r) == 0) {
+		if (s->full_dropped) {
+			logmsg("RING_FULL cleared dropped=%" PRIu64, s->full_dropped);
+			s->full_dropped = 0;
+		}
+		return;
+	}
+	now = mono_now_s();
+	if (s->full_dropped++ == 0 || now - s->full_logged_s >= RING_LOG_EVERY_S) {
+		logmsg("RING_FULL dropped=%" PRIu64, s->full_dropped);
+		s->full_logged_s = now;
+	}
+}
+
+/* Soil fault lines on change only; a missing window leaves the state alone. */
+static void soil_status(struct sampler *s, enum agg_soil v, int32_t mean)
+{
+	if (v == AGG_SOIL_MISSING || v == s->soil_state)
+		return;
+	if (v == AGG_SOIL_OK)
+		logmsg("SENSOR_RECOVERED soil");
+	else
+		logmsg("SENSOR_FAULT soil reason=%s value=%" PRId32,
+		       v == AGG_SOIL_RANGE ? "range" : "flat", mean);
+	s->soil_state = v;
+}
+
+/* T2: the ring's only producer. Takes what T1 queued, then works without the lock.
+ * On stop it drains first, so a press just before SIGTERM still reaches the ring. */
+static void *aggregator(void *arg)
+{
+	struct sampler *s = arg;
+	struct closed_win done[DONE_MAX];
+	struct pm_event press[PRESS_MAX];
+	struct plant_profile cal;
+	struct plog_rec rec;
+	struct timespec dl;
+	unsigned nd, np;
+	uint64_t behind;
+	int32_t mean;
+
+	pthread_mutex_lock(&s->lock);
+	for (;;) {
+		if (s->done_n == 0 && s->press_n == 0) {
+			if (atomic_load(&s->stop))
+				break;
+			clock_gettime(CLOCK_MONOTONIC, &dl);
+			dl.tv_sec += 1;  /* safety net; T1's signal and stop's broadcast wake us sooner */
+			pthread_cond_timedwait(&s->wake, &s->lock, &dl);
+			continue;
+		}
+		nd = s->done_n;
+		np = s->press_n;
+		memcpy(done, s->done, nd * sizeof(done[0]));
+		memcpy(press, s->press, np * sizeof(press[0]));
+		behind = s->behind;
+		s->done_n = s->press_n = 0;
+		s->behind = 0;
+		cal = s->soil_cal;
+		pthread_mutex_unlock(&s->lock);
+
+		if (behind)
+			logmsg("T2_BEHIND dropped=%" PRIu64, behind);
+		for (unsigned i = 0; i < np; i++) {  /* presses first: eval #7 latency */
+			memset(&rec, 0, sizeof(rec));
+			rec.flags = PLOG_F_EVENT;
+			rec.ev = press[i];
+			push_rec(s, &rec);
+		}
+		for (unsigned i = 0; i < nd; i++) {
+			memset(&rec, 0, sizeof(rec));  /* flags 0 = pm_agg; crc/magic/seq: the store's */
+			soil_status(s, agg_close(&done[i].w, &cal, done[i].mono_s, &rec.agg, &mean), mean);
+			push_rec(s, &rec);
+		}
+		pthread_mutex_lock(&s->lock);
+	}
+	pthread_mutex_unlock(&s->lock);
+	return NULL;
+}
+
+/* Reads plants.db once: the active plant on the soil channel and its calibration.
+ * 0 with *out filled, or -1 with the reason logged. The db is closed again so
+ * SQLite stays off the sensor path. */
+static int load_calibration(const char *path, struct plant_profile *out)
+{
+	struct plant_profile *v = NULL;
+	size_t n = 0;
+	sqlite3 *db = plantdb_open(path, 1);
+	int ret = -1;
+
+	if (!db) {
+		logmsg("CALIBRATION_MISSING db=%s (cannot open)", path);
+		return -1;
+	}
+	if (plantdb_load_profiles(db, &v, &n) != 0) {
+		logmsg("CALIBRATION_MISSING db=%s (cannot read profiles)", path);
+		goto out;
+	}
+	for (size_t i = 0; i < n; i++) {
+		if (v[i].channel != (int)ADS1115_SOIL_AIN)
+			continue;
+		if (!v[i].calibrated) {
+			logmsg("CALIBRATION_MISSING plant=%s channel=%d (not calibrated)",
+			       v[i].name, v[i].channel);
+			goto out;
+		}
+		*out = v[i];
+		ret = 0;
+		goto out;
+	}
+	logmsg("CALIBRATION_MISSING no active plant on channel %u", ADS1115_SOIL_AIN);
+out:
+	free(v);
+	plantdb_close(db);
+	return ret;
+}
+
+static void log_cal(const char *what, const struct plant_profile *p)
+{
+	logmsg("%s plant=%s species=%s channel=%d raw_dry=%" PRId32 " raw_wet=%" PRId32,
+	       what, p->name, p->species, p->channel, p->raw_dry, p->raw_wet);
+}
+
+/* SIGHUP: re-read the calibration; a failed read keeps what we had. */
+static void reload_calibration(struct sampler *s)
+{
+	struct plant_profile p;
+
+	if (load_calibration(s->db_path, &p) != 0) {
+		logmsg("CALIBRATION_RELOAD_FAILED using=%s", s->calibrated ? "previous" : "none");
+		return;
+	}
+	pthread_mutex_lock(&s->lock);
+	s->soil_cal = p;
+	s->calibrated = 1;
+	pthread_mutex_unlock(&s->lock);
+	log_cal("CALIBRATION reloaded", &p);
+	if (!s->ring)
+		logmsg("ring still disabled (bring-up run); restart to enable it");
+}
+
 int main(int argc, char **argv)
 {
 	struct sampler s = { .i2c_dev = I2C_DEFAULT_DEV, .gpiochip = DEFAULT_GPIOCHIP,
-			     .i2c = -1, .tfd = -1, .btn = -1 };
+			     .db_path = DEFAULT_DB, .ring_name = RING_SHM_NAME,
+			     .lock = PTHREAD_MUTEX_INITIALIZER, .i2c = -1, .tfd = -1, .btn = -1 };
 	struct itimerspec its = { .it_interval = { 1, 0 } };
+	enum ring_open_how how;
+	pthread_condattr_t ca;
 	sigset_t set;
-	pthread_t t1;
-	int opt, sig, rc, ret = 1;
+	pthread_t t1, t2;
+	int opt, sig, rc, ret = 1, cond_ok = 0, t2_started = 0;
 
-	while ((opt = getopt(argc, argv, "I:G:v")) != -1) {
+	while ((opt = getopt(argc, argv, "I:G:c:r:v")) != -1) {
 		switch (opt) {
 		case 'I':
 			s.i2c_dev = optarg;
@@ -377,11 +605,18 @@ int main(int argc, char **argv)
 		case 'G':
 			s.gpiochip = optarg;
 			break;
+		case 'c':
+			s.db_path = optarg;
+			break;
+		case 'r':
+			s.ring_name = optarg;
+			break;
 		case 'v':
 			s.verbose = 1;
 			break;
 		default:
-			fprintf(stderr, "usage: %s [-I i2c_dev] [-G gpiochip] [-v]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring] [-v]\n",
+				argv[0]);
 			return 1;
 		}
 	}
@@ -390,9 +625,42 @@ int main(int argc, char **argv)
 	sigemptyset(&set);
 	sigaddset(&set, SIGTERM);
 	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGHUP);
 	if ((rc = pthread_sigmask(SIG_BLOCK, &set, NULL)) != 0) {
 		logmsg("pthread_sigmask: %s", strerror(rc));
 		return 1;
+	}
+	/* A CLOCK_MONOTONIC condvar, so an NTP step can't stretch T2's timed wait. */
+	if ((rc = pthread_condattr_init(&ca)) != 0) {
+		logmsg("pthread_condattr_init: %s", strerror(rc));
+		return 1;
+	}
+	if ((rc = pthread_condattr_setclock(&ca, CLOCK_MONOTONIC)) != 0 ||
+	    (rc = pthread_cond_init(&s.wake, &ca)) != 0) {
+		logmsg("condvar setup: %s", strerror(rc));
+		pthread_condattr_destroy(&ca);
+		return 1;
+	}
+	pthread_condattr_destroy(&ca);
+	cond_ok = 1;
+
+	/* Calibration first: cheap, and a missing one should fail before any hardware. */
+	if (load_calibration(s.db_path, &s.soil_cal) == 0) {
+		s.calibrated = 1;
+		log_cal("CALIBRATION", &s.soil_cal);
+	} else if (!s.verbose) {
+		logmsg("no usable calibration in %s; calibrate first (raw values: run with -v)", s.db_path);
+		goto out;
+	} else {
+		logmsg("CALIBRATION_MISSING bring-up only, ring disabled");
+	}
+	if (s.calibrated) {
+		if (!(s.ring = ring_prod_open(s.ring_name, &how))) {
+			logmsg("ring %s: %s", s.ring_name, strerror(errno));
+			goto out;
+		}
+		logmsg("RING %s %s", s.ring_name, how == RING_CREATED ? "created" :
+		       how == RING_REUSED ? "reused" : "replaced");
 	}
 
 	if ((rc = i2c_open(s.i2c_dev)) < 0) {
@@ -422,19 +690,46 @@ int main(int argc, char **argv)
 		logmsg("pthread_create reader: %s", strerror(rc));
 		goto out;
 	}
+	if (s.ring) {  /* bring-up runs have no T2 */
+		if ((rc = pthread_create(&t2, NULL, aggregator, &s)) != 0) {
+			logmsg("pthread_create aggregator: %s", strerror(rc));
+			die_async(&s);  /* T1 is running: stop it the normal way, exit 2 */
+		} else {
+			t2_started = 1;
+		}
+	}
 	logmsg("started i2c=%s gpiochip=%s button=%s", s.i2c_dev, s.gpiochip,
 	       s.btn >= 0 ? "ok" : "unavailable");
-	if ((rc = sigwait(&set, &sig)) != 0)
-		logmsg("sigwait: %s; shutting down", strerror(rc));
+	for (;;) {
+		if ((rc = sigwait(&set, &sig)) != 0) {
+			logmsg("sigwait: %s; shutting down", strerror(rc));
+			break;
+		}
+		if (sig != SIGHUP)
+			break;
+		reload_calibration(&s);
+	}
+	/* T1 first (nothing new gets queued), then T2 drains what's left and exits. */
 	atomic_store(&s.stop, 1);
 	if ((rc = pthread_join(t1, NULL)) != 0)
-		logmsg("pthread_join: %s", strerror(rc));
+		logmsg("pthread_join reader: %s", strerror(rc));
+	if (t2_started) {
+		pthread_mutex_lock(&s.lock);
+		pthread_cond_broadcast(&s.wake);
+		pthread_mutex_unlock(&s.lock);
+		if ((rc = pthread_join(t2, NULL)) != 0)
+			logmsg("pthread_join aggregator: %s", strerror(rc));
+	}
 	ret = atomic_load(&s.fatal) ? 2 : 0;
 out:
+	if (s.ring && (rc = ring_prod_close(s.ring)) < 0)
+		logmsg("munmap ring: %s", strerror(-rc));
 	if (s.i2c >= 0 && (rc = i2c_close(s.i2c)) < 0)
 		logmsg("close %s: %s", s.i2c_dev, strerror(-rc));
 	close_fd(&s.btn, "gpio line");
 	close_fd(&s.tfd, "timerfd");
+	if (cond_ok)
+		pthread_cond_destroy(&s.wake);
 	logmsg("exit %d", ret);
 	return ret;
 }
