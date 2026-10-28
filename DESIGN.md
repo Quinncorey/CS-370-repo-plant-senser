@@ -22,7 +22,7 @@ Soil probe (Gikfun EK1940)
 Disconnected, corroded, or pulled out of the soil
 Reading stuck at a rail, outside the calibrated dry–wet range, or flat over a whole 10s window
 Sampler marks moisture invalid; analyzer excludes it and makes no watering decision; UI shows "probe fault"
-SENSOR_FAULT soil reason=range|flat value=…
+SENSOR_FAULT soil reason=range|flat value=…, then SENSOR_RECOVERED soil
 ADS1115 ADC
 Stops responding, or a conversion never completes
 I2C NACK/-EIO, or the single-shot conversion is not ready by the next 1 Hz tick
@@ -32,7 +32,7 @@ BME280
 Stops responding, wrong chip, or returns skipped-measurement values
 NACK, chip ID ≠ 0x60, or raw value 0x80000 / physically impossible results
 Temperature/humidity marked missing; soil logging continues
-SENSOR_FAULT bme280 reason=nack|id|range
+SENSOR_FAULT bme280 reason=nack|id|range, then SENSOR_RECOVERED bme280
 I2C bus
 SDA held low (bus stuck)
 Both devices fail at once
@@ -42,7 +42,7 @@ Sampler-to-store ring
 Ring full because the store is down or fell behind for more than ~10 min (64 slots)
 Sampler's push fails; sampler counts dropped records
 New records dropped and counted; the next record the store gets carries the gap count
-RING_FULL dropped=N, then a PLOG_F_GAP record in the log
+RING_FULL dropped=N (first drop, then at most once a minute), RING_FULL cleared dropped=N, then a PLOG_F_GAP record in the log
 Kernel (any hang)
 Kernel lockup or oops that freezes the system
 Supervisor can't run, so the watchdog isn't petted
@@ -53,6 +53,11 @@ Crash or hang
 Heartbeat missing for 5s
 Supervisor restarts it; aggregates already in the ring are kept, and the 10 s window in progress at the crash is lost
 RESTART plant-sampler reason=heartbeat
+plant-sampler (timing)
+Falls behind its 1 Hz schedule, or T2 falls behind T1
+timerfd reports more than one expiration; T1→T2 queue full
+Missed ticks counted; the oldest queued window or press dropped and counted, T1 never blocks
+TICK_MISSED n=…, T2_BEHIND dropped=…
 plant-store
 Crash or hang
 Heartbeat missing for 5s
@@ -86,13 +91,13 @@ Boot marker after reset; ideally a reset-reason field
 plants.db
 Missing or corrupt at start or on SIGHUP
 SQLite open/query error
-Keep the previously loaded profiles, or defaults on first start
-PROFILE_LOAD_FAILED, using=previous|default
+Analyzer: keep the previous profiles, or defaults on first start. Sampler (needs the probe calibration): exit 1 at start, except -v bring-up with the ring disabled; on SIGHUP keep the previous calibration
+PROFILE_LOAD_FAILED, using=previous|default; sampler: CALIBRATION_MISSING …, CALIBRATION_RELOAD_FAILED using=previous
 Button
-Stuck or bouncing
-Debounce, plus more than ~10 presses/day
-Ignore extra presses
-BUTTON_IGNORED reason=bounce|rate
+Stuck or bouncing, or GPIO line unavailable
+Debounce, plus more than ~10 presses/day; line request fails at start; gaps in the kernel's event sequence number
+Ignore extra presses; without the line, run without the button
+BUTTON_IGNORED reason=bounce|rate; BUTTON_UNAVAILABLE; BUTTON_EVENTS_LOST n=…
 Relay + pump (optional)
 Stuck on or stuck off
 No direct feedback; moisture doesn't rise after a watering command

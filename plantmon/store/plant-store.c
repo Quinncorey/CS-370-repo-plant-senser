@@ -1,10 +1,11 @@
 /* plant-store.c: T1 appender (CRC32 + seq), T2 flusher (fsync 1/min), T3 heartbeat, crash recovery
  *
- * usage: plant-store [-d dir] [-q mq_name] [-B boot_id_path] [-C clock_file] [-i sync_s]
+ * usage: plant-store [-d dir] [-q mq_name] [-r ring] [-B boot_id_path] [-C clock_file] [-i sync_s]
  *                    [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-R headroom] [-S]
  *   -H  records held in memory during a storage fault (default 360 = 1 h, max 2160)
  *   -R  test only: seqs reserved past next_seq per seqmark write (default SEQ_HEADROOM)
  *   -q  summary queue name (default PM_MQ_NAME); tests pass a private one
+ *   -r  shm ring name (default RING_SHM_NAME); tests pass a private one
  *   -B  file holding the kernel boot_id (default BOOT_ID_PATH); tests fake reboots with it
  *   -C  test only: read the clock sync state ("0"/"1") from this file instead of adjtimex
  *   -S  synthesize aggregates instead of reading the shm ring (all flagged PS_F_SYNTH;
@@ -102,6 +103,7 @@ struct store {
 	int adj_warned;
 	mqd_t mq;              /* summary queue to the analyzer, write-only, non-blocking */
 	struct pm_ring *ring;  /* NULL until attached (or in synth mode) */
+	const char *ring_name; /* -r */
 	int synth;
 	atomic_int fault_err;  /* errno of the current storage fault, 0 = none; flusher reads it */
 	size_t hold_cap, held; /* hold_buf[0..held) are stamped, oldest first */
@@ -155,7 +157,7 @@ static void die_async(struct store *st)
 static int ring_attach(struct store *st)
 {
 	struct pm_ring *r;
-	int fd = shm_open(RING_SHM_NAME, O_RDWR, 0);
+	int fd = shm_open(st->ring_name, O_RDWR, 0);
 
 	if (fd < 0)
 		return -1;  /* sampler not up yet; caller retries quietly */
@@ -163,16 +165,16 @@ static int ring_attach(struct store *st)
 	if (close(fd) != 0)
 		logmsg("close shm fd: %s", strerror(errno));
 	if (r == MAP_FAILED) {
-		logmsg("mmap %s: %s", RING_SHM_NAME, strerror(errno));
+		logmsg("mmap %s: %s", st->ring_name, strerror(errno));
 		return -1;
 	}
 	if (r->magic != RING_MAGIC || r->capacity != RING_CAPACITY) {
-		logmsg("ring %s: bad magic/capacity", RING_SHM_NAME);
+		logmsg("ring %s: bad magic/capacity", st->ring_name);
 		munmap(r, sizeof(*r));
 		return -1;
 	}
 	st->ring = r;
-	logmsg("attached to %s", RING_SHM_NAME);
+	logmsg("attached to %s", st->ring_name);
 	return 0;
 }
 
@@ -816,7 +818,7 @@ static void dir_close(struct store *st)
 int main(int argc, char **argv)
 {
 	struct store st = { .sync_s = 60, .synced = -1, .hold_cap = HOLD_DEFAULT,
-			    .dirfd = -1, .headroom = SEQ_HEADROOM };
+			    .dirfd = -1, .headroom = SEQ_HEADROOM, .ring_name = RING_SHM_NAME };
 	const char *dir = DEFAULT_DIR, *mq_name = PM_MQ_NAME, *id_path = BOOT_ID_PATH;
 	uint64_t v, seg_bytes = 0, last_seq;
 	struct plog_recovery rep;
@@ -828,10 +830,11 @@ int main(int argc, char **argv)
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	st.start_ns = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
 
-	while ((opt = getopt(argc, argv, "d:q:B:C:i:b:m:a:H:R:S")) != -1) {
+	while ((opt = getopt(argc, argv, "d:q:r:B:C:i:b:m:a:H:R:S")) != -1) {
 		switch (opt) {
 		case 'd': dir = optarg; break;
 		case 'q': mq_name = optarg; break;
+		case 'r': st.ring_name = optarg; break;
 		case 'B': id_path = optarg; break;
 		case 'C': st.clock_file = optarg; break;
 		case 'i':
@@ -869,7 +872,7 @@ int main(int argc, char **argv)
 			break;
 		case 'S': st.synth = 1; break;
 		default:
-			fprintf(stderr, "usage: %s [-d dir] [-q mq_name] [-B boot_id_path] [-C clock_file] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-R headroom] [-S]\n",
+			fprintf(stderr, "usage: %s [-d dir] [-q mq_name] [-r ring] [-B boot_id_path] [-C clock_file] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-R headroom] [-S]\n",
 				argv[0]);
 			return 1;
 		}

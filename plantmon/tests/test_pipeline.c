@@ -1,0 +1,233 @@
+/* test_pipeline.c: sampler -S -> shm ring -> real plant-store -> plog on disk (SYNTH data)
+ *
+ * usage: test_pipeline <plant-store> <plant-sampler> [data-dir]
+ * The M3 checkpoint off-Pi: both real daemons, a private ring (-r) and queue (-q),
+ * synthetic but labeled readings. Reads the log back and checks the sampler's
+ * records arrived stamped by the store (magic, seq in order with no gap, boot)
+ * and still labeled PS_F_SYNTH, with exactly one button event per synthetic
+ * watering the sampler logged (none lost, none extra).
+ * Each daemon's stderr goes to <tmp>/<name>.log and is printed if a check fails.
+ */
+#define _XOPEN_SOURCE 700  /* nftw, mkdtemp; implies POSIX 2008 */
+
+#include <fcntl.h>
+#include <ftw.h>
+#include <mqueue.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "check.h"
+#include "heartbeat.h"
+#include "plantdb.h"
+#include "plog.h"
+#include "proto.h"
+
+#define RUN_MS      13000  /* past the first window (tick 10) even with a slow (valgrind) start;
+			    * -P 6 waters on ticks 7, 13, 19, ... */
+#define SETTLE_MS   2500   /* the store polls the ring once a second */
+#define TIMEOUT_MS  8000
+
+static char base[1024], logdir[1100], db[1100], schema[1100], seed[1100];
+static char mq_name[64], ring_name[64];
+static mqd_t mq_rd;
+
+/* plants.db with plant "Testpot" on channel 0, calibrated dry 20000 / wet 10000. */
+static int make_db(void)
+{
+	sqlite3 *h;
+	int ok;
+
+	if (sqlite3_open(db, &h) != SQLITE_OK)
+		return -1;
+	ok = plantdb_exec_file(h, schema) == 0 && plantdb_exec_file(h, seed) == 0;
+	sqlite3_close(h);
+	if (!ok || !(h = plantdb_open(db, 0)))
+		return -1;
+	ok = plantdb_add_plant(h, "Testpot", "succulent", "lab", 0, NULL) == 0 &&
+	     plantdb_set_calibration(h, 0, 20000, 10000) == 0;
+	plantdb_close(h);
+	return ok ? 0 : -1;
+}
+
+/* Starts argv unsupervised, its stderr in <base>/<name>.log. */
+static pid_t start(const char *name, char *const argv[])
+{
+	char path[1200];
+	pid_t pid;
+	int fd;
+
+	snprintf(path, sizeof(path), "%s/%s.log", base, name);
+	if ((pid = fork()) != 0)
+		return pid;
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd >= 0 && dup2(fd, STDERR_FILENO) >= 0 && unsetenv(HB_ENV) == 0)
+		execv(argv[0], argv);
+	_exit(127);
+}
+
+/* Waits ms, draining the summary queue so the store never sees it full. */
+static void drain_for(int ms)
+{
+	struct timespec ts = { 0, 100 * 1000000L };
+	struct pm_mq_summary m;
+
+	for (int i = 0; i < ms / 100; i++) {
+		while (mq_receive(mq_rd, (char *)&m, sizeof(m), NULL) > 0)
+			;
+		nanosleep(&ts, NULL);
+	}
+}
+
+/* Exit code of pid (128+sig if killed), or -1 if still running after TIMEOUT_MS. */
+static int wait_exit(pid_t pid)
+{
+	int status;
+
+	for (int i = 0; i < TIMEOUT_MS / 100; i++) {
+		pid_t r = waitpid(pid, &status, WNOHANG);
+
+		if (r == pid)
+			return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+		if (r < 0)
+			return -1;
+		drain_for(100);
+	}
+	kill(pid, SIGKILL);  /* hung: don't leave it running */
+	waitpid(pid, &status, 0);
+	return -1;
+}
+
+/* How many lines of <base>/<name>.log contain needle. */
+static int count_in_log(const char *name, const char *needle)
+{
+	char path[1200], line[512];
+	int n = 0;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/%s.log", base, name);
+	if (!(f = fopen(path, "r")))
+		return -1;
+	while (fgets(line, sizeof(line), f))
+		n += strstr(line, needle) != NULL;
+	fclose(f);
+	return n;
+}
+
+static void show_log(const char *name)
+{
+	char path[1200], line[512];
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/%s.log", base, name);
+	if (!(f = fopen(path, "r")))
+		return;
+	fprintf(stderr, "--- %s ---\n", path);
+	while (fgets(line, sizeof(line), f))
+		fputs(line, stderr);
+	fclose(f);
+}
+
+/* The log on disk: stamped by the store, in order, still labeled synthetic, and
+ * one button event for every watering the sampler logged. */
+static int check_log(void)
+{
+	struct plog_iter *it = plog_iter_open(logdir, 0);
+	struct plog_rec rec;
+	uint64_t next = 0;
+	int rc, first = 1, aggs = 0, presses = 0, other = 0;
+	int waterings = count_in_log("sampler", "(synth watering)");
+
+	REQUIRE(it != NULL);
+	while ((rc = plog_iter_next(it, &rec)) == 1) {
+		CHECK(rec.magic == PLOG_MAGIC);
+		CHECK(first || rec.seq == next);  /* in order, no gap */
+		first = 0;
+		next = rec.seq + 1;
+		if (rec.flags == PLOG_F_EVENT && rec.ev.kind == PM_EV_BUTTON) {
+			presses++;
+			CHECK((rec.ev.flags & PS_F_SYNTH) && rec.ev.boot != 0);
+		} else if (rec.flags == 0) {
+			aggs++;
+			CHECK(rec.agg.flags & PS_F_SYNTH);
+			CHECK(!(rec.agg.flags & (PS_F_SOIL_INVALID | PS_F_BME_INVALID)));
+			CHECK(rec.agg.n == 10 && rec.agg.boot != 0);
+		} else {
+			other++;  /* the store's own PM_EV_BOOT on a new boot counter */
+		}
+	}
+	CHECK(rc == 0);  /* clean end: no bad CRC anywhere */
+	plog_iter_close(it);
+	CHECK(aggs >= 1 && other <= 1);
+	CHECK(waterings >= 1 && presses == waterings);  /* none lost between sampler and disk */
+	return 0;
+}
+
+static int rm_one(const char *path, const struct stat *sb, int type, struct FTW *ftw)
+{
+	(void)sb; (void)type; (void)ftw;
+	if (remove(path) != 0)
+		perror(path);
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	const char *tmp = getenv("TMPDIR");
+	const char *dir = argc > 3 ? argv[3] : "data";
+	pid_t store, sampler;
+
+	if (argc < 3) {
+		fprintf(stderr, "usage: %s <plant-store> <plant-sampler> [data-dir]\n", argv[0]);
+		return 2;
+	}
+	snprintf(schema, sizeof(schema), "%.1000s/schema.sql", dir);
+	snprintf(seed, sizeof(seed), "%.1000s/species_seed.sql", dir);
+	snprintf(base, sizeof(base), "%s/pipeline.XXXXXX", tmp ? tmp : "/tmp");
+	if (!mkdtemp(base)) {
+		perror("mkdtemp");
+		return 1;
+	}
+	snprintf(logdir, sizeof(logdir), "%s/log", base);
+	snprintf(db, sizeof(db), "%s/plants.db", base);
+	snprintf(mq_name, sizeof(mq_name), "/Plant_Queue_1_test_%ld_pipe", (long)getpid());
+	snprintf(ring_name, sizeof(ring_name), "/plantmon-ring-pipe-%ld", (long)getpid());
+	mq_rd = mq_open(mq_name, O_RDONLY | O_CREAT | O_NONBLOCK, 0600,
+			&(struct mq_attr){ .mq_maxmsg = PM_MQ_DEPTH, .mq_msgsize = (long)PM_MQ_MSGSIZE });
+	if (make_db() != 0 || mq_rd == (mqd_t)-1) {
+		fprintf(stderr, "test_pipeline: setup failed\n");
+		return 1;
+	}
+
+	{
+		char *store_argv[] = { argv[1], "-d", logdir, "-q", mq_name, "-r", ring_name, NULL };
+		char *sampler_argv[] = { argv[2], "-S", "-P", "6", "-c", db, "-r", ring_name, NULL };
+
+		store = start("store", store_argv);
+		drain_for(500);
+		sampler = start("sampler", sampler_argv);
+	}
+	CHECK(store > 0 && sampler > 0);
+	drain_for(RUN_MS);
+	CHECK(kill(sampler, SIGTERM) == 0);
+	CHECK(wait_exit(sampler) == 0);   /* T2 drained into the ring */
+	drain_for(SETTLE_MS);             /* the store takes the last records */
+	CHECK(kill(store, SIGTERM) == 0);
+	CHECK(wait_exit(store) == 0);
+	check_log();
+	if (check_failures) {
+		show_log("sampler");
+		show_log("store");
+	}
+
+	if (mq_close(mq_rd) != 0 || mq_unlink(mq_name) != 0)
+		perror(mq_name);
+	shm_unlink(ring_name);  /* the supervisor's job in production */
+	nftw(base, rm_one, 8, FTW_DEPTH | FTW_PHYS);
+	CHECK_DONE("test_pipeline");
+}
