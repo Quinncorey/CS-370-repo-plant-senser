@@ -5,7 +5,8 @@
  * synthetic but labeled readings. Reads the log back and checks the sampler's
  * records arrived stamped by the store (magic, seq in order with no gap, boot)
  * and still labeled PS_F_SYNTH, with exactly one button event per synthetic
- * watering the sampler logged (none lost, none extra).
+ * watering the sampler logged (none lost, none extra). The store, run without -S,
+ * must still label its lines [SYNTH] from the records' flags.
  * Each daemon's stderr goes to <tmp>/<name>.log and is printed if a check fails.
  */
 #define _XOPEN_SOURCE 700  /* nftw, mkdtemp; implies POSIX 2008 */
@@ -119,6 +120,22 @@ static int count_in_log(const char *name, const char *needle)
 	return n;
 }
 
+/* How many lines of <base>/<name>.log contain both a and b. */
+static int count_both(const char *name, const char *a, const char *b)
+{
+	char path[1200], line[512];
+	int n = 0;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/%s.log", base, name);
+	if (!(f = fopen(path, "r")))
+		return -1;
+	while (fgets(line, sizeof(line), f))
+		n += strstr(line, a) && strstr(line, b);
+	fclose(f);
+	return n;
+}
+
 static void show_log(const char *name)
 {
 	char path[1200], line[512];
@@ -219,6 +236,7 @@ int main(int argc, char **argv)
 	drain_for(SETTLE_MS);             /* the store takes the last records */
 	CHECK(kill(store, SIGTERM) == 0);
 	CHECK(wait_exit(store) == 0);
+	CHECK(count_both("store", "exit 0 (next_seq", "[SYNTH]") == 1);  /* labeled from the ring's flags; the store has no -S */
 	check_log();
 	if (check_failures) {
 		show_log("sampler");

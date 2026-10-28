@@ -1,5 +1,5 @@
 plant-senser: project to-do list, sorted by milestone
-(updated 2026-10-24 from the M2 design document draft; previous snapshot 2026-10-24)
+(updated 2026-10-28: checked against the code and the board status; previous 2026-10-24)
 =====================================================================================
 Tags: [Q] Quinn  [L] Larry  [Both] shared  [?] unclaimed in the design doc
       [ ] open  [x] done  (changed) = changed to match the M2 doc  (new) = added from the M2 doc
@@ -53,22 +53,40 @@ WHERE THE M2 DOC CONTRADICTS ITSELF: RULINGS (2026-10-24)
 
 BEFORE M3: DECISIONS AND UNBLOCKERS
 ------------------------------------
-(Everything here is done; see DONE. Open follow-up: Larry adds the i2cdetect evidence
-file and the Pi 5 driver names from dmesg.)
+(The decisions are done; see DONE. The hardware bring-up is NOT: the board isn't working
+yet (2026-10-28), so wiring, i2cdetect and the T1 on-Pi check moved to M3 below.)
 
 
 M3 (Week 10): CHECKPOINT DEMO
 Both sensors through the real pipeline into real storage, one menu mechanism live.
 Mechanism D (plog, done) already covers "menu mechanism live" once the sampler feeds it.
 Off-Pi proof 2026-10-27: test_pipeline runs plant-sampler -S -> shm ring -> plant-store
--> plog on disk (SYNTH, labeled). Still needed: the same run with real sensors on the
-Pi (Larry has the board).
+-> plog on disk (SYNTH, labeled). That test reads the mq itself, standing in for the
+analyzer. The store no longer needs that: a full queue drops doorbells (2026-10-28).
+Still needed: a working board (not yet, 2026-10-28), then the same run with real sensors.
 ----------------------------------------------------------------------------------------
+Hardware bring-up  [L]   (unticked 2026-10-28: the board isn't working yet)
+[ ] Wire the probe -> ADS1115 (0x48), BME280 (0x76) on a 20 cm cable, button on GPIO27;
+    relay on GPIO22 only if kept; LED only if kept. Wire with the power off.
+[ ] Confirm /dev/i2c-1 shows 0x48 + 0x76 (i2cdetect); add the evidence file and the Pi 5
+    driver names from dmesg.
+[ ] T1 reader on the Pi. The code is done and tested off-Pi (2026-10-27): timerfd 1 Hz;
+    ADS1115 single-shot read (0x48) and BME280 read (0x76, ~0.2 Hz) through
+    ioctl(I2C_RDWR); poll() the GPIO27 button for edge events. i2c-dev wrapper, ADS1115
+    (AIN0 assumed), BME280 (probe, forced read on the next tick, Bosch integer
+    compensation), GPIO27 via GPIO v2 (userspace debounce 50 ms + 10/day rate), ADC
+    retry-once, BME280 re-probe, I2C_BUS_STUCK -> reopen every 10 s, -I/-G/-v flags.
+    Tests: test_ads1115, test_bme280, test_button (fake i2c), test_sampler (real binary on
+    /dev/null). Readings only go to -v and the log until T2.
+    To tick: on-Pi check (i2cdetect 0x48/0x76, gpioinfo chip for GPIO27, BME280 ID 0x60,
+    NACK errno, 60 s -v run with probe dip, breath on BME280, button press).
+
 Sampler: plant-sampler  [Q]   (SCHED_OTHER userspace, per the doc)  (changed)
 [x] T2 10 s aggregator: mean/min/max per window, range/flat validity checks, push a 32 B
     record into the shm ring (0.1 Hz). Drop + count if the ring is full.
     Done 2026-10-27 (off-Pi): agg.c (soil as 0.01 % of span, range = rail or mean
-    outside span +-5 %, flat = one window all equal), ring_prod.c (create/reuse/replace),
+    outside span +-5 %, flat = one window all equal, NOT the ruled 2 windows; the
+    plant-sampler.c header still says 2 windows), ring_prod.c (create/reuse/replace),
     T2 thread = sole ring producer (presses first, drains on stop), calibration from
     plants.db (-c; exit 1 without it except -v; SIGHUP reload), -r for tests. Tests:
     test_agg, test_ring_prod, test_sampler (records in the ring + reuse on restart).
@@ -86,8 +104,9 @@ Sampler: plant-sampler  [Q]   (SCHED_OTHER userspace, per the doc)  (changed)
     plant-store -r for tests. Tests: test_synth, test_sampler (-S case), test_pipeline.
 [x] Clean shutdown: no fds survive a restart; exit codes 0/1/2.
     Done 2026-10-27: sigwait in main, all fds O_CLOEXEC and closed, ring munmapped,
-    T1 -> T2 (drains first) -> T3 joined, hb fd closed; exit 0/1/2 and no leaked fds
-    checked by test_sampler (EOF on its stderr and on the heartbeat pair).
+    T1 -> T2 (drains first) -> T3 joined, hb fd closed. test_sampler checks exit 0 and 1
+    and EOF on its stderr and the heartbeat pair. Not tested: exit 2 (no case expects
+    it), and fds across a real exec restart (needs the supervisor).
 [x] Failure log lines: SENSOR_FAULT soil reason=range|flat; SENSOR_FAULT bme280
     reason=nack|id|range; BUTTON_IGNORED reason=bounce|rate (debounce, > ~10 presses/day);
     ADC_TIMEOUT/ADC_RECOVERED and I2C_BUS_STUCK/I2C_RECOVERY from T1 (were the cut
@@ -103,11 +122,25 @@ Sampler: plant-sampler  [Q]   (SCHED_OTHER userspace, per the doc)  (changed)
 
 Store: plant-store  [Q]   (D is done; the new pieces are below)
 [x] Send the 8 B summary to the analyzer over the mq after each append.  [Q], proto.h by L  (changed)
+[x] Full queue (EAGAIN) drops the doorbell and counts it, as proto.h says; appends go on.
+    Done 2026-10-28: was exit 2, which crash-looped the store with no analyzer reading
+    (also on restart: the queue survives). Now MQ_FULL dropped=N (first, then 1/min) and
+    MQ_FULL cleared dropped=N; other send errors still exit 2. test_store_mq "full" now
+    checks it keeps running, appends past the full queue, and survives a restart onto it.
+    The pipeline no longer needs a drain before the analyzer exists.
+    Note: PM_MQ_NAME is "/Plant_Queue_1" (proto.h), not "/plantmon-summary" as the mq
+    ruling below says.
+[x] Label synthesized data in the store's own log lines.  Done 2026-10-28: every line
+    says [SYNTH] with -S, else per the newest record taken from the ring (lines before
+    the first record carry no data, unlabeled); journal()/syslog the same. test_pipeline
+    checks the store (no -S) labels its exit line. Not tested: the label clearing when a
+    non-SYNTH record follows (needs a real-sensor run: the board).
 [x] Records carry monotonic time + boot counter; CLOCK_UNSYNCED / CLOCK_SYNCED offset=...;
     order by seq, not timestamp.  (new)  Done 2026-10-24: boot file + log lines only;
     test_store_clock.
 [x] ENOSPC -> delete the oldest segments (LOG_ROTATE deleted=...); EIO -> hold records in
-    memory, flag a storage fault to the UI, log EIO to the system journal.  (new)
+    memory, flag a storage fault in the mq summary (the UI only sees it once the
+    analyzer passes it on), log EIO to the system journal.  (new)
     Done 2026-10-26: plog_drop_oldest + 360-rec hold (-H), PM_STORE_F_IO_FAULT in the
     summary, syslog LOG_ERR; fdatasync EIO exits 2; test_store_fault via fault_shim.
     Analyzer side (IO_FAULT -> PM_RS_STORAGE) is still open [L].
@@ -121,7 +154,7 @@ Housekeeping:
 [x] Minimal build: Makefile `all` includes sampler.  Done 2026-10-27 (Makefile is
     unclaimed plumbing, edited with Quinn's OK).
 [ ] Keep dmesg / timing / i2cdetect evidence for the PROMPTLOG hardware-loop episode.
-    Waiting on the board (Larry has the Pi); same run as the T1 on-Pi check.
+    Waiting on a working board (Larry has the Pi); same run as the T1 on-Pi check.
 [ ] Copy out transcripts. Commits "M3: <what>", only from a green state.
 
 
@@ -129,6 +162,9 @@ M4 (Week 14): FEATURE FREEZE, 48 h SOAK BEGINS
 (the build must run for an hour first: `make soakcheck`)
 -------------------------------------------------------
 Analyzer: plant-analyzer  [L]
+[ ] Update the PLAN header to ruling 3: input is the store's 8 B mq doorbell + reading the
+    log (not 10 s summaries from the sampler), records already hold percent (no raw
+    conversion), UDS is subscribe/push (not status replies).
 [ ] Startup: load profiles, rebuild the 24 h window from the log (plog_iter_*),
     MODEL_RELOADED records=...; NOT_READY if the log can't be read.
 [ ] T1 mq_receive ingest -> fixed-size window (no allocation per message).
@@ -172,7 +208,8 @@ Build, config, deploy  [L drafts, Q reviews]
 [ ] scripts/install.sh: binaries, systemd unit, tmpfiles, sysctl (mqueue). Add the
     module + overlay + udev rule only if the kernel module stays.
 [ ] config/plantmon.conf: I2C 0x48 / 0x76, GPIO27 / GPIO22, thresholds, paths, relay
-    limits, "soon" hours.
+    limits, "soon" hours, and the ruled analyzer numbers (W = 12 h, 3 h + 80 % valid,
+    N = 24 h, +10-point jump). Today the file is one comment line.
 [ ] systemd/plantmon.service (starts the supervisor only), plantmon.tmpfiles.conf.
 [ ] Mark each command "real" in CLAUDE.md once it exists.
 
@@ -254,10 +291,12 @@ DONE (for reference)
     and store/plant-store.c (-S synth, ring attach, heartbeat).
 [x] plants.db: data/schema.sql, data/species_seed.sql, store/plantdb.c.
 [x] include/heartbeat.[ch], include/crc32.[ch].
-[x] include/plantmon_uapi.h (16 B ps_sample + flags), include/ring.h (SPSC ring).
+[x] include/plantmon_uapi.h, include/ring.h (SPSC ring). First version used a 16 B
+    ps_sample; replaced by pm_agg/pm_gap/pm_event (record change below).
 [x] Tests: test_crc32, test_plog, test_plantdb, crashsim 200, test_heartbeat,
     test_store_hb; make test / asan / memcheck / bench.
-[x] PLAN headers for the kernel, sampler, analyzer, supervisor, ui, plantctl.
+[x] PLAN headers for the sampler, analyzer, supervisor, ui, plantctl (the kernel one went
+    with the module). The analyzer header is stale; see the Analyzer item in M4.
 [x] UDS status proposal in proto.h (reworked to subscribe/push 2026-10-24; Larry reviews).
 [x] DESIGN.md / M2 doc first draft: architecture diagram, failure table, constraints,
     eval plan.
@@ -271,9 +310,10 @@ Decisions and rulings (moved from BEFORE M3, 2026-10-24):
 [x] Graded mechanisms: D (crash-consistent log, plant-store) and E (supervisor + hardware
     watchdog).  (changed)
 [x] Supervisor timing: heartbeat 1 Hz, restart after 5 s silence, 15 s hw watchdog, pet
-    every 10 s.  (changed; backoff numbers and give-up rule still open in BEFORE M3)
-[x] Species profiles: hand-built table of ~15 common houseplants from extension-service
-    care guides, coarse bands only.  (changed; confirm species_seed.sql has ~15 rows)
+    every 10 s.  (changed; backoff and give-up rule: see "Supervisor policy" below)
+[x] Species profiles: hand-built table of common houseplants + garden plants from care
+    guides, coarse bands only. species_seed.sql has 10 rows (planned ~15; checked
+    2026-10-28).  (changed)
 [x] Conflict 1: kernel module cut; A, B, F not claimed.  (ruled 2026-10-24)
 [x] LED kept, alongside the dashboard + plantctl.  (ruled 2026-10-24)
 [x] LED on GPIO17 (physical pin 11, GND pin 9, ~330 ohm series). plant-ui T1 drives it.
@@ -305,15 +345,18 @@ Decisions and rulings (moved from BEFORE M3, 2026-10-24):
     test added.  (2026-10-24)
 [x] proto.h UDS proposal reworked to subscribe/push; the 5 open items answered (analyzer
     decides "soon", ruled LED table, one plant, names in the message, 0.01 units).  (2026-10-24)
-[x] Analyzer numbers (plantmon.conf, Larry confirms): W = 12 h (or since watering);
+[x] Analyzer numbers (Larry confirms): W = 12 h (or since watering);
     forecast needs 3 h since watering and >= 80 % valid aggregates; "soon" N = 24 h;
-    watering jump = +10 points over the 5 min minimum.  (2026-10-24)
+    watering jump = +10 points over the 5 min minimum.  (2026-10-24) Decided only: not
+    in plantmon.conf or any code yet (see the M4 config item).
 [x] Supervisor policy (Larry confirms): backoff 0/1/2/4/8/16/30 s, reset after 5 min
     healthy; 10 failures in 10 min -> GIVE_UP, then one try every 10 min; no reboot for
     child failures; hardware watchdog only, no systemd WatchdogSec.  (2026-10-24)
 [x] Sampler calibration: plants.db calibration table, read-only at start + SIGHUP.
-    range = outside dry..wet +/- 5 % of span; flat = min == max for 2 windows (20 s);
-    no row -> PS_F_SOIL_INVALID, reason=uncalibrated.  (2026-10-24)
+    range = outside dry..wet +/- 5 % of span; flat = min == max over one 10 s window
+    (ruled 2 windows; the code and DESIGN.md use one); no usable row -> exit 1 at start
+    (-v: bring-up with the ring off). The ruled "PS_F_SOIL_INVALID reason=uncalibrated"
+    was not built.  (2026-10-24, matched to the code 2026-10-28)
 [x] proto.h mq summary: 8 B doorbell (next_seq low 32, appended count, store_status with
     PM_STORE_F_IO_FAULT, version); analyzer reads new records from the log.  (2026-10-24)
 [x] proto.h UDS push: real structs (pm_status 160 B, kind/state/reason enums, sensor and
@@ -326,22 +369,10 @@ Decisions and rulings (moved from BEFORE M3, 2026-10-24):
 [x] schema.sql: no relay/button tables (plants.db is config only); stale ps_sample comment
     fixed. Button presses go in the log instead: PLOG_F_EVENT + pm_event (GPIO
     timestamp_ns for eval #7) in plantmon_uapi.h, covered by test_payload_roundtrip.  (2026-10-24)
-[X] Wire the probe -> ADS1115 (0x48), BME280 (0x76) on a 20 cm cable, button on GPIO27;
-    relay on GPIO22 only if kept; LED only if kept. Wire with the power off.  [L]
-[x] Confirm /dev/i2c-1 shows 0x48 + 0x76 (i2cdetect).  [L]  Marked done 2026-10-24 at
-    Quinn's request while Larry works on it; evidence file still to be added.
+(Wiring and i2cdetect moved back to M3 "Hardware bring-up", 2026-10-28.)
 [x] CLAUDE.md: product line; User (both memo users as examples); exact parts/buses;
     Board = Pi 5 (confirm driver names via dmesg). Ownership names and the duplicate
     "# other" branch rule were already fixed.  (2026-10-24)
 [x] Memos: dated note on top of each (text unchanged): both users kept as examples of
     one project, plus what changed since M1.  (2026-10-24)
-[X] T1 reader: timerfd 1 Hz; ADS1115 single-shot read (0x48) and BME280 read (0x76,
-    ~0.2 Hz) through ioctl(I2C_RDWR); poll() the GPIO27 button for edge events.
-    Code done 2026-10-27, NOT yet run on the Pi (Larry has the board): i2c-dev wrapper,
-    ADS1115 (AIN0 assumed), BME280 (probe, forced read on the next tick, Bosch integer
-    compensation), GPIO27 via GPIO v2 (userspace debounce 50 ms + 10/day rate), timerfd
-    1 Hz + poll loop, ADC retry-once, BME280 re-probe, I2C_BUS_STUCK -> reopen every 10 s,
-    -I/-G/-v flags. Tests: test_ads1115, test_bme280, test_button (fake i2c),
-    test_sampler_t1 (real binary on /dev/null). Readings only go to -v and the log until T2.
-    To tick: on-Pi check (i2cdetect 0x48/0x76, gpioinfo chip for GPIO27, BME280 ID 0x60,
-    NACK errno, 60 s -v run with probe dip, breath on BME280, button press).
+(T1 reader moved back to M3 "Hardware bring-up", 2026-10-28: code done, not run on a Pi.)
