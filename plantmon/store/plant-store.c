@@ -10,6 +10,8 @@
  *   -C  test only: read the clock sync state ("0"/"1") from this file instead of adjtimex
  *   -S  synthesize aggregates instead of reading the shm ring (all flagged PS_F_SYNTH;
  *       one per APPEND_PERIOD_S, i.e. faster than the real 0.1 Hz)
+ * Log lines say [SYNTH] while the data is synthesized: always with -S, else per the
+ * newest ring record.
  *
  * Time: the store stamps the boot counter (<dir>/boot, bumped only when the
  * kernel boot_id changes) into every record, and ORs PS_F_TIME_UNSYNCED while
@@ -25,9 +27,12 @@
  * to=<mark-1> lost<=<n>. Each new boot logs BOOT boot=<n> clean=0|1 and appends
  * one PM_EV_BOOT record; a same-boot restart logs BOOT ... restart only.
  *
- * After each append T1 sends one 8 B pm_mq_summary (proto.h). Outside a storage
- * fault any send failure, full queue included, exits 2: the records are already
- * in the log and the analyzer catches up from its own cursor after the restart.
+ * After each append T1 sends one 8 B pm_mq_summary (proto.h). A full queue
+ * (EAGAIN: analyzer down or behind) drops that doorbell and counts it, as proto.h
+ * says: the records are already in the log and the analyzer catches up from its
+ * own cursor. MQ_FULL dropped=N on the first drop and at most once a minute, then
+ * MQ_FULL cleared dropped=N on the next good send. Any other send failure outside
+ * a storage fault exits 2.
  *
  * Storage faults (DESIGN.md failure table):
  *   ENOSPC  delete the oldest sealed segment and retry (LOG_ROTATE deleted=1
@@ -86,6 +91,7 @@
 #define HOLD_MAX        2160  /* 6 h, 69 KB, static */
 #define HOLD_RETRY_S    10    /* drain attempt interval during a fault */
 #define FAULT_REPEAT_S  60    /* STORAGE_FAULT line + doorbell while still down */
+#define MQ_LOG_EVERY_S  60    /* repeat MQ_FULL at most once a minute */
 
 static struct plog_rec hold_buf[HOLD_MAX];  /* appender only */
 
@@ -102,6 +108,8 @@ struct store {
 	int synced;            /* -1 not checked yet, else last clock_synced(); appender only */
 	int adj_warned;
 	mqd_t mq;              /* summary queue to the analyzer, write-only, non-blocking */
+	atomic_uint_fast64_t mq_dropped;  /* doorbells dropped on a full queue since the last good send */
+	atomic_uint mq_logged_s;          /* mono_s of the last MQ_FULL line */
 	struct pm_ring *ring;  /* NULL until attached (or in synth mode) */
 	const char *ring_name; /* -r */
 	int synth;
@@ -118,6 +126,11 @@ struct store {
 	atomic_uint_fast64_t progress;  /* appender loop count, read by T3 */
 };
 
+/* [SYNTH] on every line: set at startup by -S, else follows the newest record taken
+ * from the ring (PS_F_SYNTH or not), so a sampler restarted without -S clears it.
+ * Lines before the first record carry no data and stay unlabeled. */
+static atomic_int log_synth;
+
 static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 static void logmsg(const char *fmt, ...)
@@ -128,6 +141,8 @@ static void logmsg(const char *fmt, ...)
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
+	if (atomic_load(&log_synth))
+		fputs(" [SYNTH]", stderr);
 	fputc('\n', stderr);
 }
 
@@ -211,8 +226,8 @@ bad:
 
 /*
  * One pm_mq_summary per successful append (n = 0: fault state change only).
- * -1 on a send failure outside a storage fault (caller exits 2); during one it
- * is only logged, since exiting would throw the hold away.
+ * -1 on a send failure other than a full queue, outside a storage fault (caller
+ * exits 2); during one it is only logged, since exiting would throw the hold away.
  */
 static int doorbell(struct store *st, size_t n)
 {
@@ -223,12 +238,27 @@ static int doorbell(struct store *st, size_t n)
 		.store_status = faulted ? PM_STORE_F_IO_FAULT : 0,
 		.version = PM_MQ_VERSION,
 	};
+	uint64_t d;
+	uint32_t now;
+	int e;
 
-	if (mq_send(st->mq, (const char *)&m, sizeof(m), 0) != 0) {
-		logmsg("mq_send: %s", strerror(errno));
-		return faulted ? 0 : -1;
+	if (mq_send(st->mq, (const char *)&m, sizeof(m), 0) == 0) {
+		if ((d = atomic_exchange(&st->mq_dropped, 0)) != 0)
+			logmsg("MQ_FULL cleared dropped=%" PRIu64, d);
+		return 0;
 	}
-	return 0;
+	e = errno;
+	if (e == EAGAIN) {  /* proto.h: drop and count; the log already has the records */
+		d = atomic_fetch_add(&st->mq_dropped, 1) + 1;
+		now = mono_s();
+		if (d == 1 || now - atomic_load(&st->mq_logged_s) >= MQ_LOG_EVERY_S) {
+			logmsg("MQ_FULL dropped=%" PRIu64 " (analyzer not reading)", d);
+			atomic_store(&st->mq_logged_s, now);
+		}
+		return 0;
+	}
+	logmsg("mq_send: %s", strerror(e));
+	return faulted ? 0 : -1;
 }
 
 /* One synthetic aggregate: soil drying 80% -> 20% of range, temp/rh on a slow triangle. */
@@ -345,8 +375,9 @@ static void journal(const struct store *st, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
-	logmsg("%s%s", line, st->synth ? " [SYNTH]" : "");
-	syslog(LOG_ERR, "%s%s", line, st->synth ? " [SYNTH]" : "");
+	(void)st;  /* label comes from log_synth now; st kept so call sites stay as they are */
+	logmsg("%s", line);
+	syslog(LOG_ERR, "%s%s", line, atomic_load(&log_synth) ? " [SYNTH]" : "");
 }
 
 /* Errors the store rides out by holding records; anything else exits 2. */
@@ -614,9 +645,12 @@ static void *appender(void *arg)
 					goto fail;
 				seen_overruns = ov;
 			}
-			while ((r = room(st)) > 0 && (n = ring_pop_batch(st->ring, buf, r)) > 0)
+			while ((r = room(st)) > 0 && (n = ring_pop_batch(st->ring, buf, r)) > 0) {
+				/* label follows the newest record; flags sits at the same offset in every payload */
+				atomic_store(&log_synth, (buf[n - 1].agg.flags & PS_F_SYNTH) != 0);
 				if (take(st, buf, n) != 0)
 					goto fail;
+			}
 		}
 		atomic_fetch_add(&st->progress, 1);
 		nap(st, APPEND_PERIOD_S);
@@ -799,8 +833,7 @@ static int seqmark_start(struct store *st, const char *dir, int new_boot)
 		next = mark;
 	}
 	if (new_boot)
-		logmsg("BOOT boot=%u clean=%d next_seq=%" PRIu64 "%s", st->boot, clean, next,
-		       st->synth ? " [SYNTH]" : "");
+		logmsg("BOOT boot=%u clean=%d next_seq=%" PRIu64, st->boot, clean, next);
 	else
 		logmsg("BOOT boot=%u restart next_seq=%" PRIu64, st->boot, next);
 	st->boot_pending = new_boot;
@@ -870,7 +903,7 @@ int main(int argc, char **argv)
 			}
 			st.headroom = (unsigned)v;
 			break;
-		case 'S': st.synth = 1; break;
+		case 'S': st.synth = 1; atomic_store(&log_synth, 1); break;
 		default:
 			fprintf(stderr, "usage: %s [-d dir] [-q mq_name] [-r ring] [-B boot_id_path] [-C clock_file] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-R headroom] [-S]\n",
 				argv[0]);

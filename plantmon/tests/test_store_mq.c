@@ -3,7 +3,8 @@
  * usage: test_store_mq <path-to-plant-store>
  * Runs plant-store -S with -q /Plant_Queue_1_test_<pid>_<case> (the mq namespace is
  * machine-wide, so never the real name) and checks: one 8 B summary per append,
- * exit 2 once the queue is full, exit 1 before touching disk on a wrong-size queue.
+ * a full queue drops doorbells but appends go on (also across a restart onto the
+ * still-full queue), exit 1 before touching disk on a wrong-size queue.
  */
 #define _XOPEN_SOURCE 700  /* nftw; implies POSIX 2008 */
 
@@ -11,10 +12,12 @@
 #include <fcntl.h>
 #include <ftw.h>
 #include <mqueue.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -30,6 +33,8 @@
 
 static const char *store_bin;
 static char base[1024];
+static char out[8192];   /* what the store wrote to stderr (test_full) */
+static size_t out_len;
 
 static void qname(char *out, size_t len, const char *tag)
 {
@@ -44,21 +49,53 @@ static mqd_t open_reader(const char *q, long msgsize)
 	return mq_open(q, O_RDONLY | O_CREAT, 0600, &a);
 }
 
-/* Starts plant-store -S on <base>/<name>, heartbeat disabled, sending to q. */
-static pid_t spawn_store(const char *name, const char *q)
+/* Starts plant-store -S on <base>/<name>, heartbeat disabled, sending to q.
+ * errfd: NULL inherits stderr; else *errfd gets a pipe from the store's stderr. */
+static pid_t spawn_store(const char *name, const char *q, int *errfd)
 {
 	char dir[1100];
+	int p[2] = { -1, -1 };
 	pid_t pid;
 
 	snprintf(dir, sizeof(dir), "%s/%s", base, name);
+	if (errfd && pipe(p) != 0)
+		return -1;
 	pid = fork();
 	if (pid == 0) {
+		if (errfd && (dup2(p[1], STDERR_FILENO) < 0 || close(p[0]) != 0 || close(p[1]) != 0))
+			_exit(127);
 		if (unsetenv(HB_ENV) == 0)
 			execl(store_bin, store_bin, "-S", "-d", dir, "-q", q, (char *)NULL);
 		perror("exec plant-store");
 		_exit(127);
 	}
+	if (errfd) {
+		close(p[1]);
+		if (pid < 0)
+			close(p[0]);
+		else
+			*errfd = p[0];
+	}
 	return pid;
+}
+
+/* Reads stderr until needle shows up. Its position in out, or NULL after ms of
+ * silence, EOF, or a full buffer. */
+static const char *wait_for(int fd, const char *needle, int ms)
+{
+	struct pollfd p = { .fd = fd, .events = POLLIN };
+	const char *hit;
+	ssize_t r;
+
+	while (!(hit = strstr(out, needle))) {
+		if (out_len >= sizeof(out) - 1 || poll(&p, 1, ms) != 1)
+			return NULL;
+		if ((r = read(fd, out + out_len, sizeof(out) - 1 - out_len)) <= 0)
+			return NULL;
+		out_len += (size_t)r;
+		out[out_len] = '\0';
+	}
+	return hit;
 }
 
 /* Exit code of pid (128+sig if killed), or -1 if still running after ms. */
@@ -103,7 +140,7 @@ static int test_drain(void)
 	qname(q, sizeof(q), "drain");
 	r = open_reader(q, (long)PM_MQ_MSGSIZE);
 	REQUIRE(r != (mqd_t)-1);
-	pid = spawn_store("drain", q);
+	pid = spawn_store("drain", q, NULL);
 	REQUIRE(pid > 0);
 	for (uint32_t i = 0; i < MSGS; i++) {
 		int got = recv_one(r, &m);
@@ -122,20 +159,36 @@ static int test_drain(void)
 	return 0;
 }
 
-/* Nobody reads: the doorbell after the queue fills fails, so the store exits 2. */
+/* Nobody reads (proto.h): once the queue fills, doorbells are dropped and counted,
+ * appends go on, SIGTERM exits 0. A restart onto the still-full queue runs too. */
 static int test_full(void)
 {
 	struct mq_attr a;
+	const char *hit;
+	unsigned long first = 0, second = 0;
 	char q[64];
+	int fd;
 	mqd_t r;
 	pid_t pid;
 
 	qname(q, sizeof(q), "full");
 	r = open_reader(q, (long)PM_MQ_MSGSIZE);
 	REQUIRE(r != (mqd_t)-1);
-	pid = spawn_store("full", q);
-	REQUIRE(pid > 0);
-	CHECK(wait_exit(pid, FULL_MS) == 2);
+	for (int run = 0; run < 2; run++) {
+		out_len = 0;
+		out[0] = '\0';
+		pid = spawn_store("full", q, &fd);
+		REQUIRE(pid > 0);
+		CHECK(wait_for(fd, "MQ_FULL dropped=1", FULL_MS) != NULL);
+		sleep(3);  /* 3 more appends at 1/s; MQ_FULL isn't repeated for a minute */
+		CHECK(kill(pid, SIGTERM) == 0);
+		CHECK(wait_exit(pid, TIMEOUT_MS) == 0);
+		hit = wait_for(fd, "exit 0 (next_seq ", TIMEOUT_MS);
+		CHECK(hit && sscanf(hit, "exit 0 (next_seq %lu", run ? &second : &first) == 1);
+		CHECK(close(fd) == 0);
+	}
+	CHECK(first > PM_MQ_DEPTH + 2);  /* appends went on past the full queue */
+	CHECK(second >= first + 3);      /* and resumed after the restart */
 	CHECK(mq_getattr(r, &a) == 0 && a.mq_curmsgs == PM_MQ_DEPTH);
 	CHECK(mq_close(r) == 0);
 	return 0;
@@ -152,7 +205,7 @@ static int test_bad_attr(void)
 	qname(q, sizeof(q), "bad");
 	r = open_reader(q, 16);
 	REQUIRE(r != (mqd_t)-1);
-	pid = spawn_store("bad", q);
+	pid = spawn_store("bad", q, NULL);
 	REQUIRE(pid > 0);
 	CHECK(wait_exit(pid, TIMEOUT_MS) == 1);
 	snprintf(dir, sizeof(dir), "%s/bad", base);
