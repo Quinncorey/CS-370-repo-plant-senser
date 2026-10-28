@@ -49,3 +49,40 @@
 - Quinn's correction: Quinn makes the commits; Claude only proposes the message.
 - Left for Larry: review PM_EV_BOOT/detail in plantmon_uapi.h; the analyzer should break
   its slope window at a PM_EV_BOOT record and at a seq jump.
+
+## 2026-10-28: Quinn's session: hostile review of the to-do list, then two store fixes
+- Prompt: "conduct a hostile review ... find any parts where the to do list marks something
+  other than hardware as done when it is not." Claude read each non-hardware [x] against
+  the code, ran make / test / asan / memcheck (all green), and ran the store against a
+  queue nobody reads.
+- Found ticked but not true: the flat-soil rule (ruled 2 windows, code checks 1); the
+  ruled "reason=uncalibrated" never built (the sampler exits 1 instead); the analyzer numbers
+  "in plantmon.conf" (the file is one comment line); "~15 species" (the seed has 10);
+  "exit 0/1/2 tested" (exit 2 never is); stale PLAN headers. Biggest: the M3 note said only
+  the Pi run was left, but with no analyzer reading the mq the store exited 2 after 8
+  appends (~80 s at 0.1 Hz) and at once on every restart (the queue survives): a crash loop.
+- Quinn: "fix the to do list to match the code and we still don't have the board working."
+  to_do.txt reworded to the code, and the wiring / i2cdetect / T1-on-Pi ticks moved back to
+  an open M3 "Hardware bring-up" section.
+- Plan first (prose, no code), then two chunks, each shown and approved before writing.
+  Quinn's picks: rewrite test_full; the [SYNTH] label follows the newest record (not sticky).
+  1. Full mq (EAGAIN) drops the doorbell and counts it (MQ_FULL dropped=N, first then
+     1/min; MQ_FULL cleared), as proto.h says; other send errors still exit 2.
+  2. Store log lines say [SYNTH] with -S, or while the newest ring record is SYNTH;
+     journal()/syslog the same. CLAUDE.md: synthesized data labeled everywhere.
+- Revised plan, Claude's miss: the plan called exit-2-on-EAGAIN a store bug "against
+  proto.h". It was Quinn's own ruling from 2026-10-24 (entry above), which proto.h never
+  followed. Claude didn't check this log and didn't say it was reversing a ruling; the
+  reversal stands, but the reason should have been stated: the crash loop.
+- Revised during coding: (a) the new test_full waited for "MQ_FULL dropped=3", which the
+  1/min rate limit never prints. Claude's test bug: replaced with a 3 s wait. The
+  next_seq checks (appends past the full queue, and again after a restart onto it) still
+  prove the log grew, so the test is not weakened. (b) The build failed with -Werror:
+  journal()'s st became unused; marked (void)st rather than touching every call site.
+- Verified: make, make test, make asan, make memcheck all green (17/17 each). The new
+  test_pipeline [SYNTH] check was run against the old store binary and failed, so it
+  bites. Not tested: the label clearing on a real record (needs the board).
+- Quinn made the commit. Transcripts copied to transcripts/quinn/M3/.
+- Resolves the 2026-10-24 "Left for Larry" note: store and proto.h now agree, and
+  proto.h is unchanged. Still for Larry: the analyzer PLAN header predates ruling 3, and
+  the ruled analyzer numbers are not in plantmon.conf yet.
