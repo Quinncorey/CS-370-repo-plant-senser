@@ -31,7 +31,11 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
-all: $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler
+all: $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-supervisor
+
+$(BUILD)/bin/plant-supervisor: $(BUILD)/supervisor/plant-supervisor.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
