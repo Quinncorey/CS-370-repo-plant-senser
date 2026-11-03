@@ -2,8 +2,8 @@
  *
  * Owner: Quinn (supervision, claimed 2026-11-02; plan first drafted for Larry). Menu
  * mechanism E (multi-process with supervision), backed by the hardware watchdog.
- * Status: flags, child table and signals done; start/restart, watchdog and shutdown
- * follow (plan chunks B-E).
+ * Status: flags, child table, signals, start and reap done; heartbeats/restart,
+ * watchdog and shutdown follow (plan chunks C-E).
  *
  * usage: plant-supervisor [-W] [-w watchdog] [-r ring] -c 'name path [args...]' ...
  *   -c  one child per flag, in start order; split on spaces, no quoting. Production:
@@ -43,6 +43,8 @@
 #define _GNU_SOURCE  /* signalfd */
 
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -50,7 +52,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "heartbeat.h"
@@ -135,13 +140,157 @@ static int parse_spec(struct child *c, const char *spec)
 	return 0;
 }
 
+static int64_t now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);  /* never wall time: no RTC, NTP may step */
+	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Child side of fork: never returns. hb_end is the child's end of the pair. */
+static void exec_child(const struct child *c, int hb_end, const sigset_t *blocked)
+{
+	char fdstr[16];
+	int fd, sig;
+
+	/* If our own stdio was closed, the pair may sit on 0-2; move it before dup2. */
+	if (hb_end <= STDERR_FILENO && (hb_end = fcntl(hb_end, F_DUPFD, STDERR_FILENO + 1)) < 0)
+		goto fail;
+	/* stdin from /dev/null: the daemons read nothing. stdout/stderr stay (journal). */
+	fd = open("/dev/null", O_RDONLY);
+	if (fd < 0 || dup2(fd, STDIN_FILENO) < 0)
+		goto fail;
+	if (fd != STDIN_FILENO)
+		close(fd);
+	if (fcntl(hb_end, F_SETFD, 0) != 0)  /* clear CLOEXEC on this end only */
+		goto fail;
+	snprintf(fdstr, sizeof(fdstr), "%d", hb_end);
+	if (setenv(HB_ENV, fdstr, 1) != 0)
+		goto fail;
+	/* Ignored signals survive exec (systemd ignores SIGPIPE for services), so put
+	 * every disposition back. EINVAL for SIGKILL/SIGSTOP/glibc's RT signals is expected. */
+	for (sig = 1; sig < NSIG; sig++)
+		(void)signal(sig, SIG_DFL);
+	if (sigprocmask(SIG_UNBLOCK, blocked, NULL) != 0)
+		goto fail;
+	execv(c->argv[0], c->argv);
+fail:
+	fprintf(stderr, "plant-supervisor: %s: exec %s: %s\n", c->name, c->argv[0], strerror(errno));
+	_exit(127);
+}
+
+/* Forks c with a fresh heartbeat pair. 0: forked (a failed exec comes back as exit
+ * 127 through the reap). -1: socketpair/fork failed, logged. */
+static int start_child(struct child *c, const sigset_t *blocked)
+{
+	int sv[2];
+	pid_t pid;
+
+	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+		logmsg("%s: socketpair: %s", c->name, strerror(errno));
+		return -1;
+	}
+	pid = fork();
+	if (pid < 0) {
+		logmsg("%s: fork: %s", c->name, strerror(errno));
+		close(sv[0]);
+		close(sv[1]);
+		return -1;
+	}
+	if (pid == 0)
+		exec_child(c, sv[1], blocked);
+	if (close(sv[1]) != 0)  /* only the child holds that end now */
+		logmsg("%s: close child end: %s", c->name, strerror(errno));
+	c->pid = pid;
+	c->hb = sv[0];
+	c->started_ms = now_ms();
+	c->last_beat_ms = -1;
+	logmsg("SPAWN %s pid=%d", c->name, (int)pid);
+	return 0;
+}
+
+static void child_gone(struct child *c, int status)
+{
+	if (WIFEXITED(status))
+		logmsg("EXIT %s pid=%d status=%d", c->name, (int)c->pid, WEXITSTATUS(status));
+	else
+		logmsg("EXIT %s pid=%d signal=%d", c->name, (int)c->pid, WTERMSIG(status));
+	if (c->hb >= 0 && close(c->hb) != 0)
+		logmsg("%s: close heartbeat: %s", c->name, strerror(errno));
+	c->hb = -1;
+	c->pid = 0;
+}
+
+/* One SIGCHLD can stand for several exits, so loop until none are left. */
+static void reap_children(struct sup *s)
+{
+	pid_t pid;
+	size_t i;
+	int status;
+
+	while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+		for (i = 0; i < s->n && s->c[i].pid != pid; i++)
+			;
+		if (i == s->n)
+			logmsg("reaped unknown pid=%d", (int)pid);
+		else
+			child_gone(&s->c[i], status);
+	}
+	if (pid < 0 && errno != ECHILD)
+		logmsg("waitpid: %s", strerror(errno));
+}
+
+/* Drains the signalfd. 0, or -1 on a read error (logged). Sets *stop on TERM/INT. */
+static int read_signals(struct sup *s, int *stop)
+{
+	struct signalfd_siginfo si;
+	ssize_t n;
+
+	for (;;) {
+		n = read(s->sfd, &si, sizeof(si));
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0 && errno == EAGAIN)
+			return 0;
+		if (n != (ssize_t)sizeof(si)) {
+			logmsg("read signalfd: %s", n < 0 ? strerror(errno) : "short read");
+			return -1;
+		}
+		if (si.ssi_signo == SIGCHLD) {
+			reap_children(s);
+		} else {
+			logmsg("STOP signal=%u", si.ssi_signo);
+			*stop = 1;
+		}
+	}
+}
+
+/* TEMPORARY (replaced in chunk E by reverse order + 5 s grace + SIGKILL). */
+static void stop_children(struct sup *s)
+{
+	size_t i;
+	int status;
+
+	for (i = 0; i < s->n; i++)
+		if (s->c[i].pid > 0 && kill(s->c[i].pid, SIGTERM) != 0)
+			logmsg("kill %s: %s", s->c[i].name, strerror(errno));
+	for (i = 0; i < s->n; i++)
+		if (s->c[i].pid > 0) {
+			if (waitpid(s->c[i].pid, &status, 0) < 0)
+				logmsg("waitpid %s: %s", s->c[i].name, strerror(errno));
+			else
+				child_gone(&s->c[i], status);
+		}
+}
+
 int main(int argc, char **argv)
 {
 	struct sup s = { .wdt_path = DEFAULT_WDT, .ring_name = RING_SHM_NAME,
 			 .sfd = -1, .wdt = -1 };
 	sigset_t set;
 	size_t i, j;
-	int opt, ret = 1;
+	int opt, ret = 1, stop = 0;
 
 	while ((opt = getopt(argc, argv, "c:Ww:r:")) != -1) {
 		switch (opt) {
@@ -185,8 +334,26 @@ int main(int argc, char **argv)
 	}
 	logmsg("START children=%zu watchdog=%s", s.n, s.wdt_path ? s.wdt_path : "off");
 
-	/* TODO(chunk B-E): watchdog open, start children, main loop, shutdown. */
+	for (i = 0; i < s.n; i++)
+		if (start_child(&s.c[i], &set) != 0)
+			goto stop;  /* startup failure: exit 1, after stopping the ones started */
+
+	/* TODO(chunk C): heartbeat fds, deadlines, restarts. TODO(chunk D): watchdog. */
+	while (!stop) {
+		struct pollfd pfd = { .fd = s.sfd, .events = POLLIN };
+
+		if (poll(&pfd, 1, -1) < 0) {
+			if (errno == EINTR)
+				continue;
+			logmsg("poll: %s", strerror(errno));
+			goto stop;
+		}
+		if (read_signals(&s, &stop) != 0)
+			goto stop;
+	}
 	ret = 0;
+stop:
+	stop_children(&s);
 	goto out;
 
 usage:
