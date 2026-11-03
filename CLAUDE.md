@@ -59,12 +59,12 @@ they start it. To take one: add it under your name below, commit
 - storage (mechanism D): plantmon/store/, plantmon/include/crc32.[ch],
   plantmon/data/ (schema.sql, species_seed.sql), plantmon/system/90-plantmon-mqueue.conf
 - capture: plantmon/sampler/
+- supervision (mechanism E): plantmon/supervisor/, plantmon/systemd/
 **Larry Ornelas**: (no claims yet)
 
 **Unclaimed subsystems**
 - ring: plantmon/include/ring.h
 - analysis: plantmon/analyzer/, plantmon/include/proto.h
-- supervision (mechanism E): plantmon/supervisor/, plantmon/systemd/
 - interface: plantmon/ui/ (plant-ui.c incl. LED, plantctl.c, web/*)
 - plumbing: plantmon/include/heartbeat.[ch], plantmon/include/plantmon_uapi.h,
   plantmon/config/plantmon.conf, plantmon/Makefile, plantmon/scripts/install.sh

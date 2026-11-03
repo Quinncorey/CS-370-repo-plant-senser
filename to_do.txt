@@ -181,10 +181,14 @@ Analyzer: plant-analyzer  [L]
     error bound; the state follows the curve; kill -9 + SIGHUP keep the forecast.
 [ ] Decide how to measure forecast accuracy (predicted vs actual).
 
-Supervisor: plant-supervisor  [L]   (mechanism E)
+Supervisor: plant-supervisor  [Q]   (mechanism E)  (claimed 2026-11-02, Larry agreed)
+    Decided 2026-11-02 (Quinn; Larry reviews): children come from repeated
+    -c 'name path args...' flags (space-split, no quoting; no plantmon.conf parsing).
+    Heartbeat silence -> SIGKILL at once (no TERM grace), so SIGSTOP recovery lands
+    at ~5 s and meets eval #4's 6 s. SIGTERM only on clean shutdown.
 [ ] fork/exec the 4 daemons in order (store, sampler, analyzer, ui) with socketpair
     heartbeat fds (PLANTMON_HB_FD); everything else CLOEXEC.
-[ ] poll loop over heartbeat fds + signalfd; restart on 5 s silence (TERM, then KILL) or
+[ ] poll loop over heartbeat fds + signalfd; restart on 5 s silence (SIGKILL at once) or
     exit; RESTART plant-X reason=heartbeat; 60 s first-beat rule; backoff.
 [ ] /dev/watchdog: 15 s timeout, pet every 10 s, magic close 'V' on a clean stop.
 [ ] Log a boot marker and, if the hardware exposes it, a reset-reason field.  (new)
