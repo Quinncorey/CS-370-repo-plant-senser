@@ -2,8 +2,7 @@
  *
  * Owner: Quinn (supervision, claimed 2026-11-02; plan first drafted for Larry). Menu
  * mechanism E (multi-process with supervision), backed by the hardware watchdog.
- * Status: flags, child table, signals, start and reap done; heartbeats/restart,
- * watchdog and shutdown follow (plan chunks C-E).
+ * Status: mechanism E complete; tests follow (plan chunk F).
  *
  * usage: plant-supervisor [-W] [-w watchdog] [-r ring] -c 'name path [args...]' ...
  *   -c  one child per flag, in start order; split on spaces, no quoting. Production:
@@ -37,13 +36,18 @@
  *
  * Shutdown (SIGTERM/SIGINT): SIGTERM children in reverse start order, up to 5 s each,
  * then SIGKILL; reap all; unlink the ring; magic close 'V'; exit 0.
+ * SIGCONT follows each SIGTERM, so a stopped child (e.g. a SIGSTOPped store) still
+ * flushes. The watchdog is petted throughout: 4 x 5 s is past its 15 s timeout.
  * Exit codes: 0 clean, 1 startup failure (bad flags, signalfd, watchdog open).
+ * On exit 1 the watchdog is left armed (closed without 'V'), so the hardware
+ * backstop still applies; only a rejected WDIOC_SETTIMEOUT disarms first.
  * A child that can't exec is a child failure (restart + backoff), not exit 1.
  */
 #define _GNU_SOURCE  /* signalfd */
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/watchdog.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -51,6 +55,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -74,6 +80,9 @@
 #define WDT_PET_MS       10000
 #define DEFAULT_WDT      "/dev/watchdog"
 
+static const unsigned backoff_s[] = { 0, 1, 2, 4, 8, 16, 30 };
+#define N_BACKOFF (sizeof(backoff_s) / sizeof(backoff_s[0]))
+
 struct child {
 	char *buf;                  /* strdup of the -c spec; name/argv point into it */
 	const char *name;
@@ -87,6 +96,7 @@ struct child {
 	int64_t fail_ms[FAIL_LIMIT];/* times of the last FAIL_LIMIT failures, ring */
 	unsigned fail_n;            /* failures recorded, total */
 	int gave_up;
+	int killed;                 /* we sent SIGKILL for silence; the reap logs reason=heartbeat */
 };
 
 struct sup {
@@ -96,6 +106,7 @@ struct sup {
 	const char *ring_name;
 	int sfd;                    /* signalfd */
 	int wdt;                    /* watchdog fd, -1: none */
+	int64_t next_pet_ms;
 };
 
 static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -222,8 +233,72 @@ static void child_gone(struct child *c, int status)
 	c->pid = 0;
 }
 
+/* Drains c's heartbeat fd. A good beat moves last_beat_ms. EOF or a socket error
+ * closes our end; the exit itself arrives through the reap, or the silence deadline. */
+static void read_beats(struct child *c, int64_t now)
+{
+	ssize_t n;
+
+	for (;;) {
+		struct hb_msg m = { 0 };  /* zeroed: a short message mustn't log garbage */
+
+		n = recv(c->hb, &m, sizeof(m), MSG_DONTWAIT | MSG_TRUNC);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			return;
+		if (n <= 0) {
+			if (n < 0 && errno != ECONNRESET)
+				logmsg("%s: recv heartbeat: %s", c->name, strerror(errno));
+			if (close(c->hb) != 0)
+				logmsg("%s: close heartbeat: %s", c->name, strerror(errno));
+			c->hb = -1;
+			return;
+		}
+		if (n != (ssize_t)sizeof(m) || m.magic != HB_MAGIC || m.pid != (uint32_t)c->pid) {
+			logmsg("BAD_BEAT %s len=%zd magic=0x%08x pid=%u", c->name, n, m.magic, m.pid);
+			continue;
+		}
+		if (c->last_beat_ms < 0)
+			logmsg("BEAT0 %s pid=%d after_ms=%lld", c->name, (int)c->pid,
+			       (long long)(now - c->started_ms));
+		c->last_beat_ms = now;
+	}
+}
+
+/* c died (exit, signal, our SIGKILL) or couldn't be forked: count the failure, pick
+ * the delay, log RESTART. ran_ms = how long this start lasted. */
+static void schedule_restart(struct child *c, int64_t now, int64_t ran_ms, const char *why)
+{
+	unsigned delay_s;
+
+	/* 5 min up implies healthy: a silent child is killed at 60 s or 5 s.
+	 * Forget the failure history too, so GIVE_UP needs 10 fresh failures. */
+	if (ran_ms >= HEALTHY_MS) {
+		c->backoff_i = 0;
+		c->gave_up = 0;
+		c->fail_n = 0;
+	}
+	delay_s = backoff_s[c->backoff_i];
+	if (c->backoff_i + 1 < N_BACKOFF)
+		c->backoff_i++;
+	c->fail_ms[c->fail_n % FAIL_LIMIT] = now;
+	c->fail_n++;
+	/* After the store, slot fail_n % FAIL_LIMIT holds the 10th-newest failure. */
+	if (c->fail_n >= FAIL_LIMIT && now - c->fail_ms[c->fail_n % FAIL_LIMIT] <= FAIL_WINDOW_MS) {
+		if (!c->gave_up)
+			logmsg("GIVE_UP %s failures=%d window_s=%d retry_s=%d", c->name,
+			       FAIL_LIMIT, FAIL_WINDOW_MS / 1000, GIVE_UP_RETRY_MS / 1000);
+		c->gave_up = 1;
+	}
+	if (c->gave_up)
+		delay_s = GIVE_UP_RETRY_MS / 1000;
+	c->next_start_ms = now + (int64_t)delay_s * 1000;
+	logmsg("RESTART %s %s in_s=%u", c->name, why, delay_s);
+}
+
 /* One SIGCHLD can stand for several exits, so loop until none are left. */
-static void reap_children(struct sup *s)
+static void reap_children(struct sup *s, int stopping)
 {
 	pid_t pid;
 	size_t i;
@@ -232,56 +307,219 @@ static void reap_children(struct sup *s)
 	while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
 		for (i = 0; i < s->n && s->c[i].pid != pid; i++)
 			;
-		if (i == s->n)
+		if (i == s->n) {
 			logmsg("reaped unknown pid=%d", (int)pid);
-		else
-			child_gone(&s->c[i], status);
+		} else if (stopping) {
+			child_gone(&s->c[i], status);  /* shutting down: logged, not restarted */
+		} else {
+			struct child *c = &s->c[i];
+			int64_t now = now_ms();
+			char why[48];
+
+			if (c->killed)
+				snprintf(why, sizeof(why), "reason=heartbeat");
+			else if (WIFEXITED(status))
+				snprintf(why, sizeof(why), "reason=exit status=%d", WEXITSTATUS(status));
+			else
+				snprintf(why, sizeof(why), "reason=signal sig=%d", WTERMSIG(status));
+			child_gone(c, status);  /* still logs EXIT, closes the fd */
+			c->killed = 0;
+			schedule_restart(c, now, now - c->started_ms, why);
+		}
 	}
 	if (pid < 0 && errno != ECHILD)
 		logmsg("waitpid: %s", strerror(errno));
 }
 
-/* Drains the signalfd. 0, or -1 on a read error (logged). Sets *stop on TERM/INT. */
+/* Drains the signalfd, then reaps once, so a SIGCHLD in the same batch as a TERM
+ * isn't restarted. 0, or -1 on a read error (logged). Sets *stop on TERM/INT. */
 static int read_signals(struct sup *s, int *stop)
 {
 	struct signalfd_siginfo si;
 	ssize_t n;
+	int chld = 0, ret = 0;
 
 	for (;;) {
 		n = read(s->sfd, &si, sizeof(si));
 		if (n < 0 && errno == EINTR)
 			continue;
 		if (n < 0 && errno == EAGAIN)
-			return 0;
+			break;
 		if (n != (ssize_t)sizeof(si)) {
 			logmsg("read signalfd: %s", n < 0 ? strerror(errno) : "short read");
-			return -1;
+			ret = -1;
+			break;
 		}
 		if (si.ssi_signo == SIGCHLD) {
-			reap_children(s);
-		} else {
+			chld = 1;
+		} else if (!*stop) {  /* a second TERM during shutdown changes nothing */
 			logmsg("STOP signal=%u", si.ssi_signo);
 			*stop = 1;
 		}
 	}
+	if (chld)
+		reap_children(s, *stop);
+	return ret;
 }
 
-/* TEMPORARY (replaced in chunk E by reverse order + 5 s grace + SIGKILL). */
-static void stop_children(struct sup *s)
+/* When c next needs attention (ms), or -1 if it's waiting for its reap. */
+static int64_t child_due(const struct child *c)
 {
-	size_t i;
-	int status;
+	if (c->pid == 0)
+		return c->next_start_ms;
+	if (c->killed)
+		return -1;
+	return c->last_beat_ms >= 0 ? c->last_beat_ms + SILENCE_MS
+				    : c->started_ms + FIRST_BEAT_MS;
+}
 
-	for (i = 0; i < s->n; i++)
-		if (s->c[i].pid > 0 && kill(s->c[i].pid, SIGTERM) != 0)
-			logmsg("kill %s: %s", s->c[i].name, strerror(errno));
-	for (i = 0; i < s->n; i++)
-		if (s->c[i].pid > 0) {
-			if (waitpid(s->c[i].pid, &status, 0) < 0)
-				logmsg("waitpid %s: %s", s->c[i].name, strerror(errno));
-			else
-				child_gone(&s->c[i], status);
+/* Acts on every due child (SIGKILL the silent, start the backed-off), then returns
+ * the nearest deadline, or -1 if there is none. */
+static int64_t tick(struct sup *s, int64_t now, const sigset_t *blocked)
+{
+	int64_t due, next = -1;
+	size_t i;
+
+	for (i = 0; i < s->n; i++) {
+		struct child *c = &s->c[i];
+
+		due = child_due(c);
+		if (due < 0 || now < due)
+			continue;
+		if (c->pid == 0) {
+			if (start_child(c, blocked) != 0)
+				schedule_restart(c, now, 0, "reason=spawn_failed");
+			continue;
 		}
+		logmsg("SILENT %s pid=%d ms=%lld", c->name, (int)c->pid,
+		       (long long)(now - (c->last_beat_ms >= 0 ? c->last_beat_ms : c->started_ms)));
+		if (kill(c->pid, SIGKILL) != 0 && errno != ESRCH)  /* ESRCH: already dying */
+			logmsg("kill %s: %s", c->name, strerror(errno));
+		c->killed = 1;
+	}
+	for (i = 0; i < s->n; i++) {  /* second pass: actions above moved the deadlines */
+		due = child_due(&s->c[i]);
+		if (due >= 0 && (next < 0 || due < next))
+			next = due;
+	}
+	return next;
+}
+
+/* Magic close: 'V' then close, so a clean stop doesn't reset the board. */
+static void wdt_disarm(struct sup *s)
+{
+	if (s->wdt < 0)
+		return;
+	if (write(s->wdt, "V", 1) != 1)
+		logmsg("WATCHDOG magic close failed: %s (board will reset)", strerror(errno));
+	else
+		logmsg("WATCHDOG disarmed");
+	if (close(s->wdt) != 0)
+		logmsg("close watchdog: %s", strerror(errno));
+	s->wdt = -1;
+}
+
+/* Opens and arms the watchdog. 0, or -1 (logged, disarmed again): exit 1. */
+static int wdt_open(struct sup *s, int64_t now)
+{
+	int t = WDT_TIMEOUT_S, flags;
+
+	s->wdt = open(s->wdt_path, O_WRONLY | O_CLOEXEC);
+	if (s->wdt < 0) {
+		logmsg("open %s: %s", s->wdt_path, strerror(errno));
+		return -1;
+	}
+	if (ioctl(s->wdt, WDIOC_SETTIMEOUT, &t) != 0) {
+		logmsg("WDIOC_SETTIMEOUT %d: %s", WDT_TIMEOUT_S, strerror(errno));
+		wdt_disarm(s);
+		return -1;
+	}
+	/* The driver writes back what it really set (it may round). */
+	if (t * 1000 <= WDT_PET_MS) {
+		logmsg("WATCHDOG timeout_s=%d is not longer than pet_s=%d", t, WDT_PET_MS / 1000);
+		wdt_disarm(s);
+		return -1;
+	}
+	logmsg("WATCHDOG %s timeout_s=%d pet_s=%d", s->wdt_path, t, WDT_PET_MS / 1000);
+	if (ioctl(s->wdt, WDIOC_GETBOOTSTATUS, &flags) != 0)
+		logmsg("BOOT reset_reason=unknown (%s)", strerror(errno));
+	else
+		logmsg("BOOT reset_reason=%s bootstatus=0x%x",
+		       (flags & WDIOF_CARDRESET) ? "watchdog" : "none", flags);
+	s->next_pet_ms = now;  /* first pet on the first loop pass */
+	return 0;
+}
+
+static void wdt_pet(struct sup *s, int64_t now)
+{
+	if (write(s->wdt, "p", 1) == 1) {
+		s->next_pet_ms = now + WDT_PET_MS;
+		return;
+	}
+	logmsg("WATCHDOG pet failed: %s", strerror(errno));
+	s->next_pet_ms = now + 1000;  /* retry soon, without spinning */
+}
+
+/* Pets if due. Returns the nearer of due and the next pet (-1: none). */
+static int64_t wdt_tick(struct sup *s, int64_t now, int64_t due)
+{
+	if (s->wdt < 0)
+		return due;
+	if (now >= s->next_pet_ms)
+		wdt_pet(s, now);
+	return due < 0 || s->next_pet_ms < due ? s->next_pet_ms : due;
+}
+
+/* Waits up to ms (-1: forever) for c to be reaped, petting the watchdog meanwhile:
+ * a 4-child shutdown can take 4 x 5 s, past the 15 s timeout. 0: gone, -1: not. */
+static int wait_child(struct sup *s, struct child *c, int64_t ms)
+{
+	int64_t now = now_ms(), end = ms < 0 ? -1 : now + ms, due;
+	int stop = 1;
+
+	while (c->pid > 0) {
+		struct pollfd pfd = { .fd = s->sfd, .events = POLLIN };
+
+		now = now_ms();
+		if (end >= 0 && now >= end)
+			return -1;
+		due = wdt_tick(s, now, end);
+		if (poll(&pfd, 1, due < 0 ? -1 : due <= now ? 0 : (int)(due - now)) < 0) {
+			if (errno == EINTR)
+				continue;
+			logmsg("poll: %s", strerror(errno));
+			return -1;
+		}
+		if (pfd.revents && read_signals(s, &stop) != 0)
+			return -1;
+	}
+	return 0;
+}
+
+/* Clean stop: SIGTERM in reverse start order (the store last, so it can flush), up to
+ * STOP_WAIT_MS each, then SIGKILL. Nothing reaped here is restarted. */
+static void shutdown_children(struct sup *s)
+{
+	size_t i = s->n;
+
+	while (i-- > 0) {
+		struct child *c = &s->c[i];
+
+		if (c->pid == 0)
+			continue;
+		if (kill(c->pid, SIGTERM) != 0 && errno != ESRCH)
+			logmsg("kill %s: %s", c->name, strerror(errno));
+		/* A stopped child keeps TERM pending; continue it so it can flush and exit. */
+		if (kill(c->pid, SIGCONT) != 0 && errno != ESRCH)
+			logmsg("kill %s SIGCONT: %s", c->name, strerror(errno));
+		if (wait_child(s, c, STOP_WAIT_MS) == 0)
+			continue;
+		logmsg("STOP_TIMEOUT %s pid=%d ms=%d, SIGKILL", c->name, (int)c->pid, STOP_WAIT_MS);
+		if (kill(c->pid, SIGKILL) != 0 && errno != ESRCH)
+			logmsg("kill %s: %s", c->name, strerror(errno));
+		if (wait_child(s, c, -1) != 0)
+			logmsg("%s pid=%d not reaped", c->name, (int)c->pid);
+	}
 }
 
 int main(int argc, char **argv)
@@ -332,34 +570,64 @@ int main(int argc, char **argv)
 		logmsg("signalfd: %s", strerror(errno));
 		goto out;
 	}
+	/* A dead stderr reader mustn't kill us; children get SIG_DFL back in exec_child. */
+	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+		logmsg("signal SIGPIPE: %s", strerror(errno));
+		goto out;
+	}
 	logmsg("START children=%zu watchdog=%s", s.n, s.wdt_path ? s.wdt_path : "off");
+	if (s.wdt_path && wdt_open(&s, now_ms()) != 0)
+		goto out;  /* before any child: nothing to stop */
 
 	for (i = 0; i < s.n; i++)
 		if (start_child(&s.c[i], &set) != 0)
-			goto stop;  /* startup failure: exit 1, after stopping the ones started */
+			goto shutdown;  /* startup failure: exit 1, after stopping the ones started */
 
-	/* TODO(chunk C): heartbeat fds, deadlines, restarts. TODO(chunk D): watchdog. */
 	while (!stop) {
-		struct pollfd pfd = { .fd = s.sfd, .events = POLLIN };
+		struct pollfd pfd[MAX_CHILDREN + 1];
+		struct child *who[MAX_CHILDREN + 1];
+		int64_t now = now_ms(), due = wdt_tick(&s, now, tick(&s, now, &set));
+		int timeout = due < 0 ? -1 : due <= now ? 0 : (int)(due - now);
+		nfds_t np = 1;
 
-		if (poll(&pfd, 1, -1) < 0) {
+		pfd[0] = (struct pollfd){ .fd = s.sfd, .events = POLLIN };
+		for (i = 0; i < s.n; i++)
+			if (s.c[i].hb >= 0) {
+				pfd[np] = (struct pollfd){ .fd = s.c[i].hb, .events = POLLIN };
+				who[np++] = &s.c[i];
+			}
+		if (poll(pfd, np, timeout) < 0) {
 			if (errno == EINTR)
 				continue;
 			logmsg("poll: %s", strerror(errno));
-			goto stop;
+			goto shutdown;
 		}
-		if (read_signals(&s, &stop) != 0)
-			goto stop;
+		now = now_ms();
+		for (j = 1; j < np; j++)
+			if (pfd[j].revents)
+				read_beats(who[j], now);
+		if (pfd[0].revents && read_signals(&s, &stop) != 0)
+			goto shutdown;
 	}
 	ret = 0;
-stop:
-	stop_children(&s);
+shutdown:
+	shutdown_children(&s);
+	if (ret == 0) {
+		/* ring.h: the supervisor unlinks after a clean full shutdown. */
+		if (shm_unlink(s.ring_name) != 0 && errno != ENOENT)
+			logmsg("shm_unlink %s: %s", s.ring_name, strerror(errno));
+		wdt_disarm(&s);
+		logmsg("EXIT clean");
+	}
 	goto out;
 
 usage:
 	fprintf(stderr, "usage: %s [-W] [-w watchdog] [-r ring] -c 'name path [args...]' ...\n",
 		argv[0]);
 out:
+	/* Not disarmed on an unclean exit: the hardware watchdog stays as the backstop. */
+	if (s.wdt >= 0 && close(s.wdt) != 0)
+		logmsg("close watchdog: %s", strerror(errno));
 	if (s.sfd >= 0 && close(s.sfd) != 0)
 		logmsg("close signalfd: %s", strerror(errno));
 	for (i = 0; i < s.n; i++)
