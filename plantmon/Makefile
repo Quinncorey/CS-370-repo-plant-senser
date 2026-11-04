@@ -27,7 +27,7 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/plant-store-fault $(BUILD)/bin/test_store_fault \
              $(BUILD)/bin/test_ads1115 $(BUILD)/bin/test_bme280 $(BUILD)/bin/test_button $(BUILD)/bin/test_sampler \
              $(BUILD)/bin/test_agg $(BUILD)/bin/test_ring_prod $(BUILD)/bin/test_synth \
-             $(BUILD)/bin/test_pipeline
+             $(BUILD)/bin/test_pipeline $(BUILD)/bin/fake_child
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
@@ -108,6 +108,10 @@ $(BUILD)/bin/test_plantdb: $(BUILD)/tests/test_plantdb.o $(DB_OBJS)
 	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
 
 $(BUILD)/bin/test_heartbeat: $(BUILD)/tests/test_heartbeat.o $(HB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/bin/fake_child: $(BUILD)/tests/fake_child.o $(HB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
