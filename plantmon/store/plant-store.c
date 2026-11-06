@@ -604,6 +604,21 @@ static size_t room(const struct store *st)
 	return !atomic_load(&st->fault_err) ? BATCH : free_ < BATCH ? free_ : BATCH;
 }
 
+/* Moves what the ring holds into the log (or the hold, during a fault).
+ * 0, or -1: the append or doorbell failed and the store must exit. */
+static int pop_ring(struct store *st, struct plog_rec *buf)
+{
+	size_t n, r;
+
+	while ((r = room(st)) > 0 && (n = ring_pop_batch(st->ring, buf, r)) > 0) {
+		/* label follows the newest record; flags sits at the same offset in every payload */
+		atomic_store(&log_synth, (buf[n - 1].agg.flags & PS_F_SYNTH) != 0);
+		if (take(st, buf, n) != 0)
+			return -1;
+	}
+	return 0;
+}
+
 static void *appender(void *arg)
 {
 	struct store *st = arg;
@@ -633,7 +648,6 @@ static void *appender(void *arg)
 				seen_overruns = atomic_load(&st->ring->overruns);
 		} else {
 			uint32_t ov = atomic_load(&st->ring->overruns);
-			size_t n, r;
 
 			/* Full hold: stop popping; the ring overruns and this records it later. */
 			if (ov != seen_overruns && room(st) > 0) {
@@ -645,16 +659,17 @@ static void *appender(void *arg)
 					goto fail;
 				seen_overruns = ov;
 			}
-			while ((r = room(st)) > 0 && (n = ring_pop_batch(st->ring, buf, r)) > 0) {
-				/* label follows the newest record; flags sits at the same offset in every payload */
-				atomic_store(&log_synth, (buf[n - 1].agg.flags & PS_F_SYNTH) != 0);
-				if (take(st, buf, n) != 0)
-					goto fail;
-			}
+			if (pop_ring(st, buf) != 0)
+				goto fail;
 		}
 		atomic_fetch_add(&st->progress, 1);
 		nap(st, APPEND_PERIOD_S);
 	}
+	/* Stopping: one last pass, so what the sampler pushed during its own shutdown
+	 * (up to APPEND_PERIOD_S of records) reaches the log before the supervisor
+	 * unlinks the ring. The supervisor stops the sampler first, so nothing follows. */
+	if (st->ring && pop_ring(st, buf) != 0)
+		goto fail;
 	return NULL;
 fail:
 	logmsg("append or doorbell failed; exiting for supervisor restart");

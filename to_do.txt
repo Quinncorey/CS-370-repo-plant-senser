@@ -1,5 +1,5 @@
 plant-senser: project to-do list, sorted by milestone
-(updated 2026-10-28: checked against the code and the board status; previous 2026-10-24)
+(updated 2026-11-05: supervisor items checked against the code; previous 2026-10-28)
 =====================================================================================
 Tags: [Q] Quinn  [L] Larry  [Both] shared  [?] unclaimed in the design doc
       [ ] open  [x] done  (changed) = changed to match the M2 doc  (new) = added from the M2 doc
@@ -149,6 +149,10 @@ Store: plant-store  [Q]   (D is done; the new pieces are below)
     new boot skips to the mark (plog_skip_to) and logs SEQ_GAP from= to= lost<=; BOOT
     boot=<n> clean=0|1 line + PM_EV_BOOT record (uapi, needs Larry's review);
     test_store_boot. Analyzer side (PM_EV_BOOT -> break the 24 h window) is still open [L].
+[x] Drain the ring on SIGTERM: one last pop_ring pass after the append loop stops, so
+    the sampler's final records reach the log before the supervisor unlinks the ring
+    (was: up to ~1 s lost on every clean stop).  (new)  Done 2026-11-04: test_store_stop
+    pushes records, SIGTERMs at once, checks all are in the log. Uncommitted 2026-11-05.
 
 Housekeeping:
 [x] Minimal build: Makefile `all` includes sampler.  Done 2026-10-27 (Makefile is
@@ -186,15 +190,33 @@ Supervisor: plant-supervisor  [Q]   (mechanism E)  (claimed 2026-11-02, Larry ag
     -c 'name path args...' flags (space-split, no quoting; no plantmon.conf parsing).
     Heartbeat silence -> SIGKILL at once (no TERM grace), so SIGSTOP recovery lands
     at ~5 s and meets eval #4's 6 s. SIGTERM only on clean shutdown.
-[ ] fork/exec the 4 daemons in order (store, sampler, analyzer, ui) with socketpair
+    Status 2026-11-05: chunks A-I written, green on build/test/asan. A-F + -T are
+    committed (b2db907, 7ede282, 11f520f); test_supervisor.c, test_pipeline phase 2 and
+    their Makefile lines are uncommitted. All off-Pi; the watchdog is untested on the board.
+[x] fork/exec the 4 daemons in order (store, sampler, analyzer, ui) with socketpair
     heartbeat fds (PLANTMON_HB_FD); everything else CLOEXEC.
-[ ] poll loop over heartbeat fds + signalfd; restart on 5 s silence (SIGKILL at once) or
+    Done 2026-11-03: children from -c flags; reverse-order shutdown with SIGCONT.
+[x] poll loop over heartbeat fds + signalfd; restart on 5 s silence (SIGKILL at once) or
     exit; RESTART plant-X reason=heartbeat; 60 s first-beat rule; backoff.
-[ ] /dev/watchdog: 15 s timeout, pet every 10 s, magic close 'V' on a clean stop.
-[ ] Log a boot marker and, if the hardware exposes it, a reset-reason field.  (new)
-[ ] -W no-watchdog flag for off-Pi tests and asan runs; pass -S/replay through to children.
-[ ] Tests: kill -9 and SIGSTOP each child -> RESTART within 6 s; no fd growth over 100
+    Done 2026-11-03: backoff 0/1/2/4/8/16/30 s, reset after 5 min healthy; GIVE_UP after
+    10 failures in 10 min, then one try every 10 min.
+[x] /dev/watchdog: 15 s timeout, pet every 10 s, magic close 'V' on a clean stop.
+    Done 2026-11-03 (code only). To confirm on the Pi [L]: driver name from dmesg, a real
+    reset when the supervisor is SIGSTOPped (eval #5), no reset after a clean stop.
+[x] Log a boot marker and, if the hardware exposes it, a reset-reason field.  (new)
+    Done 2026-11-03: BOOT reset_reason=... bootstatus=0x.. from WDIOC_GETBOOTSTATUS
+    (reset_reason=unknown if the ioctl fails). Real values need the Pi.
+[x] -W no-watchdog flag for off-Pi tests and asan runs; pass -S/replay through to children.
+    Done 2026-11-03 (-W; -S rides in the -c args). Plus -T <div>, TEST ONLY, needs -W:
+    scales the backoff/give-up/healthy/first-beat times and logs TEST_TIMING (2026-11-04).
+[x] Tests: kill -9 and SIGSTOP each child -> RESTART within 6 s; no fd growth over 100
     restarts; SIGTERM exits 0 with no orphans.
+    Done 2026-11-04: test_supervisor (fake_child) cases 1 kill -9, 2 SIGSTOP, 3 first beat,
+    4 crash loop, 5 shutdown, 6 fd churn over 100 restarts; case 7 = test_pipeline phase 2
+    (real store + sampler -S under the supervisor, kill -9 each, no SEQ_GAP). In
+    test/asan/memcheck. Not tested: the real watchdog (needs the Pi).
+[ ] PROMPTLOG episode: the SIGKILL-on-silence change (no TERM grace). Larry reviews.
+[ ] On-Pi watchdog checklist for Larry (see the watchdog item above).
 
 UI: plant-ui + plantctl  [claim]   (claim-on-start)  (changed)
 [ ] T1 HTTP dashboard on :8080, LAN only.  (promoted from DEFERRED)
@@ -209,6 +231,9 @@ UI: plant-ui + plantctl  [claim]   (claim-on-start)  (changed)
 Build, config, deploy  [L drafts, Q reviews]
 [ ] Makefile: add sampler, analyzer, supervisor, plant-ui, plantctl to `all` and to
     test/asan/memcheck; add `install`, `deploy PI=pi@<host>`, and `soakcheck` (1 h).
+    Partly 2026-11-05: supervisor + fake_child, test_supervisor and test_store_stop are in
+    (Quinn, unclaimed plumbing). Still missing: analyzer, ui, plantctl, install, deploy,
+    soakcheck.
 [ ] scripts/install.sh: binaries, systemd unit, tmpfiles, sysctl (mqueue). Add the
     module + overlay + udev rule only if the kernel module stays.
 [ ] config/plantmon.conf: I2C 0x48 / 0x76, GPIO27 / GPIO22, thresholds, paths, relay
@@ -226,6 +251,8 @@ Calibration and data:
 
 Integration:
 [ ] Full pipeline under the supervisor in -S mode on the lab machine.
+    Partly 2026-11-04: test_pipeline phase 2 runs store + sampler -S under the supervisor.
+    Analyzer and ui are still stubs.
 [ ] Full pipeline on the Pi with real sensors.
 [ ] make soakcheck (1 h).
 [ ] Copy out transcripts. Commits "M4: <what>".
