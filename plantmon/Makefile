@@ -27,11 +27,21 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/plant-store-fault $(BUILD)/bin/test_store_fault $(BUILD)/bin/test_store_stop \
              $(BUILD)/bin/test_ads1115 $(BUILD)/bin/test_bme280 $(BUILD)/bin/test_button $(BUILD)/bin/test_sampler \
              $(BUILD)/bin/test_agg $(BUILD)/bin/test_ring_prod $(BUILD)/bin/test_synth \
-             $(BUILD)/bin/test_pipeline $(BUILD)/bin/fake_child $(BUILD)/bin/test_supervisor
+             $(BUILD)/bin/test_pipeline $(BUILD)/bin/fake_child $(BUILD)/bin/test_supervisor \
+             $(BUILD)/bin/fake_analyzer $(BUILD)/bin/test_plantctl
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
-all: $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-supervisor
+all: $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-supervisor \
+     $(BUILD)/bin/plantctl $(BUILD)/bin/plant-ui
+
+$(BUILD)/bin/plant-ui: $(BUILD)/ui/plant-ui.o $(BUILD)/ui/status_text.o $(HB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/bin/plantctl: $(BUILD)/ui/plantctl.o $(BUILD)/ui/status_text.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 $(BUILD)/bin/plant-supervisor: $(BUILD)/supervisor/plant-supervisor.o
 	@mkdir -p $(dir $@)
@@ -115,6 +125,16 @@ $(BUILD)/bin/fake_child: $(BUILD)/tests/fake_child.o $(HB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
+$(BUILD)/bin/fake_analyzer: $(BUILD)/tests/fake_analyzer.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/tests/test_plantctl.o: CFLAGS += -Iui
+
+$(BUILD)/bin/test_plantctl: $(BUILD)/tests/test_plantctl.o $(BUILD)/ui/status_text.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
 $(BUILD)/bin/test_store_stop: $(BUILD)/tests/test_store_stop.o $(BUILD)/sampler/ring_prod.o $(PLOG_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
@@ -164,6 +184,7 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_synth
 	$(BUILD)/bin/test_pipeline $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler data $(BUILD)/bin/plant-supervisor
 	$(BUILD)/bin/test_supervisor $(BUILD)/bin/plant-supervisor $(BUILD)/bin/fake_child
+	$(BUILD)/bin/test_plantctl $(BUILD)/bin/plantctl $(BUILD)/bin/fake_analyzer
 
 asan:
 	$(MAKE) BUILD=build/asan CC=clang SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" test
@@ -198,6 +219,9 @@ memcheck: all $(TESTS)
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
 		--trace-children-skip='*/fake_child' \
 		$(BUILD)/bin/test_supervisor $(BUILD)/bin/plant-supervisor $(BUILD)/bin/fake_child
+	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
+		--trace-children-skip='*/fake_analyzer' \
+		$(BUILD)/bin/test_plantctl $(BUILD)/bin/plantctl $(BUILD)/bin/fake_analyzer
 
 bench: $(BUILD)/bin/bench_plog
 	$(BUILD)/bin/bench_plog

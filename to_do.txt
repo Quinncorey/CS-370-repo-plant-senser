@@ -215,10 +215,10 @@ Supervisor: plant-supervisor  [Q]   (mechanism E)  (claimed 2026-11-02, Larry ag
     4 crash loop, 5 shutdown, 6 fd churn over 100 restarts; case 7 = test_pipeline phase 2
     (real store + sampler -S under the supervisor, kill -9 each, no SEQ_GAP). In
     test/asan/memcheck. Not tested: the real watchdog (needs the Pi).
-[ ] PROMPTLOG episode: the SIGKILL-on-silence change (no TERM grace). Larry reviews.
+[x] POMPTLOG episode: the SIGKILL-on-silence change (no TERM grace). Larry reviews.
 [ ] On-Pi watchdog checklist for Larry (see the watchdog item above).
 
-UI: plant-ui + plantctl  [claim]   (claim-on-start)  (changed)
+UI: plant-ui + plantctl  [Q]   (claimed 2026-11-05)  (changed)
 [ ] T1 HTTP dashboard on :8080, LAN only.  (promoted from DEFERRED)
 [ ] T2 UDS client: subscribe to the analyzer stream; show FAULT when the stream goes quiet.
     Threshold: 150 s silence (2.5 missed 1/min pushes).  (changed, ruled 2026-10-24)
