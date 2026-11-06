@@ -1,5 +1,5 @@
 plant-senser: project to-do list, sorted by milestone
-(updated 2026-11-05: supervisor items checked against the code; previous 2026-10-28)
+(updated 2026-11-05: supervisor and UI items checked against the code; previous 2026-10-28)
 =====================================================================================
 Tags: [Q] Quinn  [L] Larry  [Both] shared  [?] unclaimed in the design doc
       [ ] open  [x] done  (changed) = changed to match the M2 doc  (new) = added from the M2 doc
@@ -219,21 +219,72 @@ Supervisor: plant-supervisor  [Q]   (mechanism E)  (claimed 2026-11-02, Larry ag
 [ ] On-Pi watchdog checklist for Larry (see the watchdog item above).
 
 UI: plant-ui + plantctl  [Q]   (claimed 2026-11-05)  (changed)
-[ ] T1 HTTP dashboard on :8080, LAN only.  (promoted from DEFERRED)
-[ ] T2 UDS client: subscribe to the analyzer stream; show FAULT when the stream goes quiet.
+    Plan (2026-11-05, Quinn): written in C; the dashboard updates over SSE (eval #7);
+    tested against tests/fake_analyzer.c (FAKE data) until the analyzer exists.
+    Steps: 0 claim, 1 fake analyzer, 2 plantctl, 3 plant-ui core with no network
+    (skeleton + LED + subscriber + test_ui) -- all done off-Pi, 0-2 + the skeleton in
+    e302969, the rest of 3 in the commit after it. Next: 4 dashboard (HTTP/SSE + page),
+    then 5 tests and Makefile, 6 bookkeeping.
+[ ] T1 HTTP dashboard on :8080, LAN only.  (promoted from DEFERRED)  Step 4, not started.
+[x] T2 UDS client: subscribe to the analyzer stream; show FAULT when the stream goes quiet.
     Threshold: 150 s silence (2.5 missed 1/min pushes).  (changed, ruled 2026-10-24)
-[ ] T3 heartbeat.
-[ ] plantctl: one-shot status print with a [SYNTH]/[REPLAY] label; exit codes 0/1/2.
+    Written 2026-11-05 (Step 3 chunk 3): connect = subscribe, never writes; backoff
+    1..30 s (ANALYZER_UNREACHABLE once per outage); every push gated by
+    pm_status_check (PUSH_REJECTED keeps the last good state and doesn't reset the
+    silence clock); STATUS logged on change; ANALYZER_SILENT after 150 s with no good
+    push (checked every 10 ms, even mid-backoff), then reconnect; ANALYZER_RECOVERED.
+    Feeds the LED. Hand-run vs fake_analyzer at -T 100 (normal and ASan builds) through
+    push, reject, silence, disconnect, unreachable, reconnect; make test/asan green.
+    test_ui (chunk 4) covers all of it. Done 2026-11-05. Open question for Larry: see
+    the snapshot note below.
+[x] T3 heartbeat.  Done 2026-11-05 (Step 3 chunk 1, the plant-ui skeleton): hb_init
+    first, beats withheld once the LED or subscriber thread idles 3 s, EPIPE -> exit 0,
+    sigwait in main, exits 0/1/2, test-only -T logs TEST_TIMING. Checked by hand
+    standalone (SIGTERM/SIGINT exit 0, SIGHUP logged, bad flags and bad heartbeat fd
+    exit 1). make/test/asan green with it in (2026-11-05). test_ui (Step 3 chunk 4,
+    2026-11-05) plays the supervisor: beat 0, valid beats with the largest gap < 2.5 s
+    through backoff/silence/reconnect, SIGTERM exit 0 with EOF on log + heartbeat (no
+    orphans), supervisor gone -> exit 0, usage -> exit 1. Not run as a -c child of the
+    real plant-supervisor (left out on purpose).
+[x] plantctl: one-shot status print with a [SYNTH]/[REPLAY] label; exit codes 0/1/2.
+    Done 2026-11-05: ui/plantctl.c + ui/status_text.[ch] (shared wording and the strict
+    pm_status_check gate; the label is always last, a line that doesn't fit is refused);
+    5 s wait for the first push. test_plantctl: wording, edges and every rejection
+    reason, plus the real plantctl vs fake_analyzer for each state, bad/short replies,
+    silence, no socket and usage. Green on test, asan and valgrind; a SYNTH-label mutant
+    made it fail.
 [ ] Show "probe fault" and storage-fault states honestly.  (new)
-[ ] No graded mechanism lives in ui/ (CLAUDE.md).
+    Partly 2026-11-05: plantctl prints both as words and hides the numbers they make
+    unusable (tested); the LED blinks FAST for either, whatever the state says
+    (test_led_pattern, test_ui). Still to do: the page (Step 4).
+[ ] No graded mechanism lives in ui/ (CLAUDE.md).  True so far; tick at the end.
 [ ] LED patterns (kept): drive the pattern table from the analyzer state. OLED is stretch.
+    Written 2026-11-05 off-Pi (Step 3 chunk 2): ui/led.[ch] = pure led_pick/led_level
+    (faults and silence win; NOT_READY blip before the first push; SYNTH/REPLAY = three
+    blips replacing the first 450 ms of every 30 s) + GPIO v2 output on GPIO17 (-n dry
+    run; no chip -> LED_UNAVAILABLE and plant-ui runs on). T1 in plant-ui at 10 ms
+    steps, LED off + line released on exit. test_led_pattern: every state/fault, on-time
+    and edge count per pattern, the overlay, dry run, missing chip; green on test, asan,
+    valgrind; a silence-doesn't-win mutant made it fail. test_ui checks it follows real
+    pushes (SLOW +label, FAST at 4-6 blinks/s, BLIP_10S). To tick: on the Pi only (real
+    LED, gpiochip0 or 4, timing by eye).
+[ ] Raise with Larry (proto.h): eval #7 needs an EVENT push on a button press; proto.h
+    only promises one on a state change.  (new)
+[ ] Raise with Larry (proto.h): after silence the UI reconnects, and the analyzer sends a
+    SNAPSHOT on every accept, so an analyzer whose model pass hangs but whose socket
+    still accepts would look "recovered" every 150 s. Options: the snapshot's
+    data_age_s / PM_RS_STALE carries the truth (UI shows the age), or the UI stays
+    SILENT until a PERIODIC or EVENT push arrives.  (new)
+[ ] Add to Larry's on-Pi checklist: the real LED on GPIO17, and :8080 from another LAN
+    machine.  (new)
 
 Build, config, deploy  [L drafts, Q reviews]
 [ ] Makefile: add sampler, analyzer, supervisor, plant-ui, plantctl to `all` and to
     test/asan/memcheck; add `install`, `deploy PI=pi@<host>`, and `soakcheck` (1 h).
-    Partly 2026-11-05: supervisor + fake_child, test_supervisor and test_store_stop are in
-    (Quinn, unclaimed plumbing). Still missing: analyzer, ui, plantctl, install, deploy,
-    soakcheck.
+    Partly 2026-11-05: supervisor + fake_child, test_supervisor and test_store_stop are in;
+    then plantctl and plant-ui in `all`; fake_analyzer, test_plantctl, test_led_pattern
+    and test_ui in test/asan/memcheck (Quinn, unclaimed plumbing). Still missing:
+    analyzer, install, deploy, soakcheck.
 [ ] scripts/install.sh: binaries, systemd unit, tmpfiles, sysctl (mqueue). Add the
     module + overlay + udev rule only if the kernel module stays.
 [ ] config/plantmon.conf: I2C 0x48 / 0x76, GPIO27 / GPIO22, thresholds, paths, relay
