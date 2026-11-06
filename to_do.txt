@@ -216,15 +216,18 @@ Supervisor: plant-supervisor  [Q]   (mechanism E)  (claimed 2026-11-02, Larry ag
     (real store + sampler -S under the supervisor, kill -9 each, no SEQ_GAP). In
     test/asan/memcheck. Not tested: the real watchdog (needs the Pi).
 [x] POMPTLOG episode: the SIGKILL-on-silence change (no TERM grace). Larry reviews.
-[ ] On-Pi watchdog checklist for Larry (see the watchdog item above).
+[x] On-Pi watchdog checklist for Larry (see the watchdog item above).
+    Written 2026-11-05: "ON-PI CHECKLIST FOR LARRY" below, part A.
 
 UI: plant-ui + plantctl  [Q]   (claimed 2026-11-05)  (changed)
     Plan (2026-11-05, Quinn): written in C; the dashboard updates over SSE (eval #7);
     tested against tests/fake_analyzer.c (FAKE data) until the analyzer exists.
     Steps: 0 claim, 1 fake analyzer, 2 plantctl, 3 plant-ui core with no network
     (skeleton + LED + subscriber + test_ui) -- all done off-Pi, 0-2 + the skeleton in
-    e302969, the rest of 3 in bc29cee. Step 4 dashboard (HTTP/SSE + page) written
-    2026-11-05, uncommitted. Next: 5 a full make memcheck, 6 bookkeeping.
+    e302969, the rest of 3 in bc29cee. Step 4 dashboard (HTTP/SSE + page) in 675481e.
+    Step 5: full make memcheck green 2026-11-05 (exit 0, 23/23, 233 s). Step 6: this
+    list + the on-Pi checklist below. The UI is code-complete off-Pi; what's left is
+    on the Pi or in a real browser.
 [x] T1 HTTP dashboard on :8080, LAN only.  (promoted from DEFERRED)
     Done 2026-11-05 off-Pi (Step 4). Decided (Quinn): bind -l AND check every peer
     (loopback/private/link-local only, IPv4+IPv6+mapped); 8 clients, 2 KB request, 5 s;
@@ -274,7 +277,9 @@ UI: plant-ui + plantctl  [Q]   (claimed 2026-11-05)  (changed)
     (test_led_pattern, test_ui); the page says each in words and blanks the numbers
     (app.js, checked through a fake DOM with real JSON). To tick: after a look in a
     real browser. Open wording question: a storage fault is headed "Sensor problem".
-[ ] No graded mechanism lives in ui/ (CLAUDE.md).  True so far; tick at the end.
+[x] No graded mechanism lives in ui/ (CLAUDE.md).  Checked 2026-11-05, code-complete:
+    ui/ only reads the analyzer's push stream and serves/shows it. D (the log) is in
+    store/, E (supervisor + watchdog) in supervisor/.
 [ ] LED patterns (kept): drive the pattern table from the analyzer state. OLED is stretch.
     Written 2026-11-05 off-Pi (Step 3 chunk 2): ui/led.[ch] = pure led_pick/led_level
     (faults and silence win; NOT_READY blip before the first push; SYNTH/REPLAY = three
@@ -292,8 +297,51 @@ UI: plant-ui + plantctl  [Q]   (claimed 2026-11-05)  (changed)
     still accepts would look "recovered" every 150 s. Options: the snapshot's
     data_age_s / PM_RS_STALE carries the truth (UI shows the age), or the UI stays
     SILENT until a PERIODIC or EVENT push arrives.  (new)
-[ ] Add to Larry's on-Pi checklist: the real LED on GPIO17, and :8080 from another LAN
-    machine.  (new)
+[x] Add to Larry's on-Pi checklist: the real LED on GPIO17, and :8080 from another LAN
+    machine.  (new)  Done 2026-11-05: parts B and C below.
+
+ON-PI CHECKLIST FOR LARRY  (written 2026-11-05 by Quinn's session; nothing here has run
+on the board yet). CLAUDE.md: paste the real output (dmesg, gpioinfo, logs) into the
+PROMPTLOG hardware episode; no fixes from a verbal description. Run from plantmon/
+after `make`. Sensor bring-up (i2cdetect, T1 run) is in the M3 "Hardware bring-up"
+list, not repeated here.
+A. Watchdog (supervisor, eval #5)
+[ ] `dmesg | grep -i -E 'watchdog|wdt'` and `ls -l /dev/watchdog*`: note the Pi 5
+    driver name (the M2 doc's bcm2835_wdt is Pi 4-era) and fix it in DESIGN.md.
+[ ] Start the supervisor WITHOUT -W, as root (/dev/watchdog is root-only), with a fake
+    child so no plants.db or store dir is needed yet:
+    `sudo build/bin/plant-supervisor -c 'beat build/bin/fake_child beat'`
+    Check the `BOOT reset_reason=... bootstatus=0x..` line. (The real store + sampler
+    pair is `plant-store -d <dir>` + `plant-sampler -S -c <plants.db>`, NOT store -S:
+    store -S makes up its own data and ignores the sampler. See test_pipeline phase 2.)
+[ ] `kill -STOP <supervisor pid>`: the board must reset within 15-17 s. After it comes
+    back: the BOOT line says the watchdog caused it, and logging resumes within 90 s.
+    Do it 5x for eval #5 and keep the timings.
+[ ] `kill -TERM <supervisor pid>`: a clean stop must NOT reset the board (magic 'V').
+B. LED on GPIO17 (plant-ui)
+[ ] `gpioinfo` (or `gpiodetect`): which gpiochip has line 17 (gpiochip0 or gpiochip4
+    depending on the kernel). Use it as plant-ui -g; fix DEFAULT_GPIOCHIP if wrong.
+[ ] Wire per the ruling: GPIO17 (pin 11) -> ~330 ohm -> LED -> GND (pin 9).
+[ ] For each state, run `build/bin/fake_analyzer /tmp/fa.sock <state>` and
+    `build/bin/plant-ui -s /tmp/fa.sock -g /dev/gpiochipN -l 127.0.0.1 -w ui/web`
+    and watch: ok = 50 ms blip every 10 s; not_ready = every 2 s; water_soon = 1 s on
+    / 1 s off; water_now = solid; overwatered and env = double blip every 3 s; probe
+    and storage = fast 5 Hz. Then water_soon+synth: three quick blips every 30 s on
+    top. Kill the fake: after 150 s the LED must go to the fast blink.
+[ ] SIGTERM plant-ui: the LED goes OFF and the line is released (gpioinfo: unused).
+[ ] A wrong -g chip logs LED_UNAVAILABLE and plant-ui keeps running.
+C. Dashboard on :8080 (plant-ui)
+[ ] Same run but `-l 0.0.0.0` (the default): from a laptop or phone on the SAME home
+    network open http://<pi address>:8080 and check it loads and updates live.
+[ ] Look at the page itself (layout, colours, phone width, light and dark); restart the
+    fake with probe, storage, water_soon+synth and check the words and banners.
+[ ] Stop plant-ui while the page is open: "Lost connection to the device" shows, and
+    it recovers by itself when plant-ui comes back.
+[ ] Pull the network cable: the LED and plantctl keep working (CLAUDE.md: the device
+    works fully offline).
+[ ] Optional, only if easy: a request from a non-LAN address (e.g. a router
+    port-forward for a minute) must be refused and logged HTTP_REJECT. test_http
+    already covers the rule with 36 addresses; this is the real-world check.
 
 Build, config, deploy  [L drafts, Q reviews]
 [ ] Makefile: add sampler, analyzer, supervisor, plant-ui, plantctl to `all` and to
