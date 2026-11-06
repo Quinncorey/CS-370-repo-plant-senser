@@ -11,6 +11,7 @@
  *   bad                       a push with the wrong magic
  *   short                     a 100 B message
  *   sleep:<ms>                wait before the next step
+ *   burst:<n>                 n pushes 5 ms apart, alternating ok / not_ready (1..10000)
  * The first push is a SNAPSHOT, later ones are EVENTs. Every push names the plant
  * "FAKE plant" and every log line says [FAKE], so this can't pass for real data.
  * Exit codes: 0 on SIGTERM/SIGINT, 2 usage, 3 socket setup failed.
@@ -114,12 +115,25 @@ static long sleep_ms(const char *step)
 	return errno || end == step + 6 || *end || ms < 0 || ms > 600000 ? -1 : ms;
 }
 
+/* burst:<n> -> n, or -1. */
+static long burst_n(const char *step)
+{
+	char *end;
+	long n;
+
+	if (strncmp(step, "burst:", 6) != 0)
+		return -1;
+	errno = 0;
+	n = strtol(step + 6, &end, 10);
+	return errno || end == step + 6 || *end || n < 1 || n > 10000 ? -1 : n;
+}
+
 static int valid_step(const char *s)
 {
 	struct pm_status st;
 
 	return strcmp(s, "bad") == 0 || strcmp(s, "short") == 0 ||
-	       sleep_ms(s) >= 0 || build(s, 1, &st) == 0;
+	       sleep_ms(s) >= 0 || burst_n(s) > 0 || build(s, 1, &st) == 0;
 }
 
 /* Plays the script to one client. 0, or -1: the client went away. */
@@ -132,8 +146,23 @@ static int play(int fd, char **steps, int n)
 		char junk[100] = { 0 };
 		const void *msg = &st;
 		size_t len = sizeof(st);
-		long ms = sleep_ms(steps[i]);
+		long ms = sleep_ms(steps[i]), nb = burst_n(steps[i]);
 
+		if (nb > 0) {
+			struct timespec gap = { 0, 5 * 1000000L };
+
+			for (long k = 0; k < nb && !stop; k++) {
+				build(k % 2 ? "ok" : "not_ready", first, &st);
+				if (send(fd, &st, sizeof(st), MSG_NOSIGNAL) != (ssize_t)sizeof(st)) {
+					fprintf(stderr, "fake_analyzer: [FAKE] send burst: %s\n", strerror(errno));
+					return -1;
+				}
+				first = 0;
+				nanosleep(&gap, NULL);
+			}
+			fprintf(stderr, "fake_analyzer: [FAKE] sent %s\n", steps[i]);
+			continue;
+		}
 		if (ms >= 0) {
 			struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
 			nanosleep(&ts, NULL);   /* EINTR just ends the wait early */
@@ -160,7 +189,7 @@ static int play(int fd, char **steps, int n)
 static int usage(void)
 {
 	fprintf(stderr, "usage: fake_analyzer <socket-path> [step...]\n"
-	        "  step: <state>[+synth][+replay] | bad | short | sleep:<ms>\n");
+	        "  step: <state>[+synth][+replay] | bad | short | sleep:<ms> | burst:<n>\n");
 	return 2;
 }
 

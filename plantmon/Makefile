@@ -29,14 +29,14 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/test_agg $(BUILD)/bin/test_ring_prod $(BUILD)/bin/test_synth \
              $(BUILD)/bin/test_pipeline $(BUILD)/bin/fake_child $(BUILD)/bin/test_supervisor \
              $(BUILD)/bin/fake_analyzer $(BUILD)/bin/test_plantctl $(BUILD)/bin/test_led_pattern \
-             $(BUILD)/bin/test_ui
+             $(BUILD)/bin/test_ui $(BUILD)/bin/test_http
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
 all: $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-supervisor \
      $(BUILD)/bin/plantctl $(BUILD)/bin/plant-ui
 
-$(BUILD)/bin/plant-ui: $(BUILD)/ui/plant-ui.o $(BUILD)/ui/status_text.o $(BUILD)/ui/led.o $(HB_OBJS)
+$(BUILD)/bin/plant-ui: $(BUILD)/ui/plant-ui.o $(BUILD)/ui/status_text.o $(BUILD)/ui/led.o $(BUILD)/ui/http.o $(HB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
@@ -132,6 +132,11 @@ $(BUILD)/bin/fake_analyzer: $(BUILD)/tests/fake_analyzer.o
 
 $(BUILD)/tests/test_plantctl.o: CFLAGS += -Iui
 $(BUILD)/tests/test_led_pattern.o: CFLAGS += -Iui
+$(BUILD)/tests/test_http.o: CFLAGS += -Iui
+
+$(BUILD)/bin/test_http: $(BUILD)/tests/test_http.o $(BUILD)/ui/http.o $(BUILD)/ui/status_text.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 $(BUILD)/bin/test_led_pattern: $(BUILD)/tests/test_led_pattern.o $(BUILD)/ui/led.o
 	@mkdir -p $(dir $@)
@@ -196,7 +201,8 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_supervisor $(BUILD)/bin/plant-supervisor $(BUILD)/bin/fake_child
 	$(BUILD)/bin/test_plantctl $(BUILD)/bin/plantctl $(BUILD)/bin/fake_analyzer
 	$(BUILD)/bin/test_led_pattern
-	$(BUILD)/bin/test_ui $(BUILD)/bin/plant-ui $(BUILD)/bin/fake_analyzer
+	$(BUILD)/bin/test_ui $(BUILD)/bin/plant-ui $(BUILD)/bin/fake_analyzer ui/web
+	$(BUILD)/bin/test_http
 
 asan:
 	$(MAKE) BUILD=build/asan CC=clang SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" test
@@ -237,7 +243,8 @@ memcheck: all $(TESTS)
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_led_pattern
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
 		--trace-children-skip='*/fake_analyzer' \
-		$(BUILD)/bin/test_ui $(BUILD)/bin/plant-ui $(BUILD)/bin/fake_analyzer
+		$(BUILD)/bin/test_ui $(BUILD)/bin/plant-ui $(BUILD)/bin/fake_analyzer ui/web
+	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_http
 
 bench: $(BUILD)/bin/bench_plog
 	$(BUILD)/bin/bench_plog

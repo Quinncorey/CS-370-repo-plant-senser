@@ -1,2 +1,38 @@
-<!-- index.html: dashboard page -->
-<!-- DEFERRED: web dashboard, only after the screen stretch. -->
+<!doctype html>
+<!-- index.html: the plant-senser dashboard. Served by plant-ui on this device only
+     (CSP default-src 'self': nothing loads from anywhere else). No inline script or
+     style, so the CSP needs no exceptions. Filled in by app.js from /events. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>plant-senser</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<main>
+  <p id="label" class="banner label" hidden></p>
+  <p id="link" class="banner fault" hidden></p>
+  <header>
+    <h1 id="plant">plant-senser</h1>
+    <p id="species" class="muted"></p>
+  </header>
+  <section id="card" class="card st-none">
+    <p id="state" class="state">Waiting for the first reading…</p>
+    <p id="reason" class="reason"></p>
+    <p id="forecast" class="forecast"></p>
+    <p id="code" class="code muted"></p>
+  </section>
+  <dl id="readings" class="readings">
+    <div><dt>Soil moisture</dt><dd id="soil">—</dd></div>
+    <div><dt>Drying rate</dt><dd id="rate">—</dd></div>
+    <div><dt>Temperature</dt><dd id="temp">—</dd></div>
+    <div><dt>Humidity</dt><dd id="rh">—</dd></div>
+  </dl>
+  <ul id="faults" class="faults"></ul>
+  <footer class="muted"><span id="age"></span></footer>
+</main>
+<noscript><p class="banner fault">This dashboard needs JavaScript. <code>plantctl</code> on the device shows the same status.</p></noscript>
+</body>
+</html>

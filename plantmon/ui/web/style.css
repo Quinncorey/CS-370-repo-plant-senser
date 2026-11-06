@@ -1,2 +1,42 @@
-/* style.css: dashboard styles */
-/* DEFERRED: web dashboard, only after the screen stretch. */
+/* style.css: plant-senser dashboard. System fonts only (nothing loads from off the
+ * device); one column for a phone; light/dark follows the device setting. */
+:root {
+  --bg: #f6f7f4; --fg: #1d2318; --muted: #66705f; --card: #ffffff; --line: #d9ddd3;
+  --ok: #2e7d32; --soon: #b26a00; --now: #c62828; --wet: #1565c0; --fault: #8e24aa;
+  --label-bg: #fff3c4; --label-fg: #5c4400;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141712; --fg: #e8ece3; --muted: #9aa392; --card: #1e221b; --line: #343a2f;
+    --ok: #81c784; --soon: #ffb74d; --now: #ef9a9a; --wet: #90caf9; --fault: #ce93d8;
+    --label-bg: #4a3b00; --label-fg: #ffe9a3;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+       font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 34rem; margin: 0 auto; padding: 1rem; }
+h1 { font-size: 1.5rem; margin: .5rem 0 0; overflow-wrap: anywhere; }
+.muted { color: var(--muted); margin: .1rem 0; }
+.banner { margin: 0 0 .75rem; padding: .6rem .8rem; border-radius: .5rem; font-weight: 600; }
+.banner.label { background: var(--label-bg); color: var(--label-fg); }
+.banner.fault { background: var(--fault); color: #fff; }
+.card { margin: 1rem 0; padding: 1rem 1.1rem; background: var(--card);
+        border: 1px solid var(--line); border-left: .5rem solid var(--muted); border-radius: .6rem; }
+.card .state { font-size: 1.6rem; font-weight: 700; margin: 0; }
+.card .reason, .card .forecast { margin: .3rem 0 0; }
+.card .code { font-size: .8rem; margin-top: .5rem; }
+.st-ok { border-left-color: var(--ok); }      .st-ok .state { color: var(--ok); }
+.st-soon { border-left-color: var(--soon); }  .st-soon .state { color: var(--soon); }
+.st-now { border-left-color: var(--now); }    .st-now .state { color: var(--now); }
+.st-wet { border-left-color: var(--wet); }    .st-wet .state { color: var(--wet); }
+.st-fault { border-left-color: var(--fault); } .st-fault .state { color: var(--fault); }
+.readings { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin: 0; }
+.readings div { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: .6rem .8rem; }
+.readings dt { font-size: .8rem; color: var(--muted); }
+.readings dd { margin: 0; font-size: 1.25rem; font-weight: 600; }
+.stale .readings dd, .stale .card .forecast { color: var(--muted); text-decoration: line-through; }
+.faults { margin: .75rem 0; padding: 0; list-style: none; }
+.faults li { margin: .3rem 0; padding: .5rem .8rem; border-radius: .5rem; background: var(--fault); color: #fff; }
+footer { margin-top: 1rem; font-size: .85rem; }
+[hidden] { display: none !important; }
