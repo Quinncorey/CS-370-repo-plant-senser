@@ -7,6 +7,7 @@
 const PS_F_SYNTH = 0x01, PS_F_REPLAY = 0x02;          // plantmon_uapi.h
 const PM_SENS_SOIL = 0x01, PM_SENS_BME = 0x02;        // proto.h
 const PM_FAULT_STORAGE = 0x01, PM_TTT_NONE = 4294967295;
+const PM_RS_STORAGE = 7;                              // proto.h enum pm_reason
 
 // state_name -> words, and the card's colour class
 const STATES = {
@@ -57,7 +58,8 @@ function show(d) {
     setBanner("label", "");
     return;
   }
-  const [words, cls] = STATES[d.state_name] || [d.state_name, "st-none"];
+  let [words, cls] = STATES[d.state_name] || [d.state_name, "st-none"];
+  if (d.state_name === "SENSOR_FAULT" && d.reason === PM_RS_STORAGE) words = "Storage problem";
   $("plant").textContent = d.plant_name || "plant-senser";
   $("species").textContent = d.species || "";
   card.className = "card " + (silent ? "st-fault" : cls);

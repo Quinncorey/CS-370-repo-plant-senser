@@ -318,6 +318,11 @@ A. Watchdog (supervisor, eval #5)
     back: the BOOT line says the watchdog caused it, and logging resumes within 90 s.
     Do it 5x for eval #5 and keep the timings.
 [ ] `kill -TERM <supervisor pid>`: a clean stop must NOT reset the board (magic 'V').
+[ ] systemd isn't holding the watchdog: `systemctl show -p RuntimeWatchdogUSec` should be
+    0 (or unset). If systemd has /dev/watchdog open, the supervisor's open fails (EBUSY)
+    and plantmon.service restart-loops every 2 s.  (new 2026-11-07)
+[ ] Once installed: `systemctl stop plantmon` stops cleanly within 30 s and does NOT
+    reset the board (KillMode=mixed: only the supervisor gets SIGTERM).  (new 2026-11-07)
 B. LED on GPIO17 (plant-ui)
 [ ] `gpioinfo` (or `gpiodetect`): which gpiochip has line 17 (gpiochip0 or gpiochip4
     depending on the kernel). Use it as plant-ui -g; fix DEFAULT_GPIOCHIP if wrong.
@@ -357,6 +362,11 @@ Build, config, deploy  [L drafts, Q reviews]
     limits, "soon" hours, and the ruled analyzer numbers (W = 12 h, 3 h + 80 % valid,
     N = 24 h, +10-point jump). Today the file is one comment line.
 [ ] systemd/plantmon.service (starts the supervisor only), plantmon.tmpfiles.conf.
+    Written 2026-11-07 [Q] (systemd/ is under the supervision claim): store + sampler +
+    plant-ui (analyzer line commented until it exists), KillMode=mixed, TimeoutStopSec=30,
+    Restart=on-failure after 2 s, root, no network wait, no sandboxing yet. Checked off-Pi
+    with systemd-analyze verify (built paths) and systemd-tmpfiles --create (scratch
+    path). To tick: installed and run on the Pi (needs install.sh, on hold).
 [ ] Mark each command "real" in CLAUDE.md once it exists.
 
 Calibration and data:
