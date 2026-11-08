@@ -4,9 +4,9 @@ The diagram was made by Claude after we gave it the design specs.
 
 • Mechanism mapping. For each chosen menu item: which component implements it, and a justification from the user’s requirements (“the vibration analysis is meaningless above 2 ms of sampling jitter, hence SCHED_FIFO”). 
 Crash-consistent log, implemented by plant-store: records are appended with CRC32 and sequence numbers and fsynced once per minute to microSD. The analyzer needs an unbroken 24h moisture history to compute its watering trend, so a power cut may cost at most one minute of data and must never leave a corrupt log, hence checksummed appends with periodic fsync. Each 32 B record holds one 10 s aggregate of soil moisture, temperature and humidity (~276 KB/day). Barometric pressure is not logged: the record has no room for it and the watering model doesn't use it.
-Supervision, implemented by plant-supervisor and the hardware watchdog: each process heartbeats at 1Hz and is restarted after 5s of silence, and the supervisor pets bcm2835_wdt with a 15s timeout. The monitor runs unattended, so no single hung process, including the supervisor, may silently stop logging, hence software restart backed by a hardware reset.
+Supervision, implemented by plant-supervisor and the hardware watchdog: each process heartbeats at 1Hz and is restarted after 5s of silence, and the supervisor pets the hardware watchdog (/dev/watchdog; Pi 5 driver name to be confirmed from dmesg) with a 15s timeout. The monitor runs unattended, so no single hung process, including the supervisor, may silently stop logging, hence software restart backed by a hardware reset.
 These are the only two menu items we claim. There is no custom kernel module: the sampler reads the ADS1115 and BME280 itself through the stock i2c-dev driver (ioctl I2C_RDWR on /dev/i2c-1) and reads the button through the GPIO character device. The ADS1115 ALERT/RDY pin is not wired, so there is no sensor interrupt. Menu items A (char driver), B (threaded IRQ) and F (shared-memory ring) are not claimed; the ring below is plumbing, not a graded mechanism.
-Data path: plant-sampler -> shared-memory ring (32 B 10 s aggregates, 0.1 Hz, 64 slots ≈ 10 min of buffer) -> plant-store -> message queue (8 B summary after each append) -> plant-analyzer -> Unix socket (push, 1/min + events) -> plant-ui (HTTP dashboard on :8080, LAN only, plus a status LED on GPIO17) and plantctl.
+Data path: plant-sampler -> shared-memory ring (32 B 10 s aggregates, 0.1 Hz, 64 slots ≈ 10 min of buffer) -> plant-store -> message queue (8 B summary after each append) -> plant-analyzer -> Unix socket (push, 1/min + events) -> plant-ui (HTTP dashboard on :8080, LAN only, plus a status LED on GPIO17) and plantctl. The dashboard updates live over server-sent events and refuses non-LAN peers.
 The LED shows the analyzer state, so it is never dark when things are fine: OK is a 50 ms blip every 10 s, NOT_READY a blip every 2 s, WATER_SOON 1 s on / 1 s off, WATER_NOW solid, OVERWATERED and ENV_WARNING a double blip every 3 s, and SENSOR_FAULT, a storage fault, or no message from the analyzer for 150 s a 5 Hz blink. When the data is synthesized or replayed, three quick blips every 30 s are added on top of the pattern, so the light is labeled too. The analyzer only sees records the store has already appended, so its live view matches what it rebuilds from the log after a restart.
 
 
@@ -21,7 +21,7 @@ What the log shows
 Soil probe (Gikfun EK1940)
 Disconnected, corroded, or pulled out of the soil
 Reading stuck at a rail, outside the calibrated dry–wet range, or flat over a whole 10s window
-Sampler marks moisture invalid; analyzer excludes it and makes no watering decision; UI shows "probe fault"
+Sampler marks moisture invalid; analyzer excludes it and makes no watering decision; dashboard says "Sensor problem: soil probe fault" and blanks the reading; plantctl prints "probe fault"
 SENSOR_FAULT soil reason=range|flat value=…, then SENSOR_RECOVERED soil
 ADS1115 ADC
 Stops responding, or a conversion never completes
@@ -46,7 +46,7 @@ RING_FULL dropped=N (first drop, then at most once a minute), RING_FULL cleared 
 Kernel (any hang)
 Kernel lockup or oops that freezes the system
 Supervisor can't run, so the watchdog isn't petted
-bcm2835_wdt hard-resets the board at 15s
+the hardware watchdog hard-resets the board at 15s
 Boot marker after reset; sequence gap in the log
 plant-sampler
 Crash or hang
@@ -71,7 +71,7 @@ Boot marker, SEQ_GAP from=… to=…
 microSD / ext4
 Card full, or write errors as the card wears out
 write()/fsync() returns ENOSPC or EIO
-ENOSPC: delete the oldest segments. EIO: hold records in memory, flag storage fault in UI
+ENOSPC: delete the oldest segments. EIO: hold records in memory, flag storage fault in UI (the dashboard says "Storage problem"); an fdatasync EIO exits 2 so the supervisor restarts the store and recovery re-checks the tail
 LOG_ROTATE deleted=…; EIO goes to the system journal, since the log itself may be unwritable
 plant-analyzer
 Crash or hang
@@ -87,7 +87,7 @@ plant-supervisor
 Crash or hang
 Stops petting the watchdog
 Hardware watchdog resets the board at 15 s
-Boot marker after reset; ideally a reset-reason field
+Boot marker after reset; BOOT reset_reason=… bootstatus=0x… on the supervisor's next start
 plants.db
 Missing or corrupt at start or on SIGHUP
 SQLite open/query error
@@ -131,7 +131,7 @@ Capacitive probe (under $10) through an ADS1115 ADC
 Readings are relative to a per-pot two-point calibration and shift with soil type and temperature. Claim narrowed: we report "percent of this pot's range", never volumetric water content, and we don't compare pots with different soil.
 Plant thresholds
 A curated horticultural database with measured thresholds per species
-A hand-built table of about 15 common houseplants from extension-service care guides
+A hand-built table of 10 common houseplants from extension-service care guides
 Thresholds are coarse bands ("dry", "moderate", "moist"), not measured values. Claim narrowed: reminders are "within the species' recommended band", not optimal for plant health.
 Test duration
 Weeks of real drying cycles per species
