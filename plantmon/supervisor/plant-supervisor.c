@@ -4,13 +4,16 @@
  * mechanism E (multi-process with supervision), backed by the hardware watchdog.
  * Status: mechanism E complete; tests follow (plan chunk F).
  *
- * usage: plant-supervisor [-W] [-w watchdog] [-r ring] -c 'name path [args...]' ...
+ * usage: plant-supervisor [-W] [-w watchdog] [-r ring] [-T div] -c 'name path [args...]' ...
  *   -c  one child per flag, in start order; split on spaces, no quoting. Production:
  *       plant-store, plant-sampler, plant-analyzer, plant-ui (each one's consumer
  *       must be ready before it starts; the analyzer and UI join once they exist).
  *       -S/replay flags are passed in the child's own args; the supervisor never
  *       touches sensor data, so it has nothing of its own to label.
  *   -W  no watchdog (off-Pi tests, asan runs)
+ *   -T  TEST ONLY, needs -W: divide backoff, give-up, healthy-reset and first-beat
+ *       times by N (first beat never below 1 s). Silence (5 s), shutdown grace and
+ *       the watchdog are never scaled. Logged as TEST_TIMING divisor=N.
  *   -w  watchdog device (default /dev/watchdog)
  *   -r  shm ring to unlink after a clean full shutdown (default RING_SHM_NAME)
  *
@@ -82,6 +85,16 @@
 
 static const unsigned backoff_s[] = { 0, 1, 2, 4, 8, 16, 30 };
 #define N_BACKOFF (sizeof(backoff_s) / sizeof(backoff_s[0]))
+#define MAX_TIME_DIV     10000
+
+static int64_t time_div = 1;  /* -T; 1 in production */
+
+/* A policy time in ms, divided by -T. Silence, shutdown grace and the watchdog
+ * never go through this: evals #4 and #5 measure those at real time. */
+static int64_t policy_ms(int64_t ms)
+{
+	return ms / time_div;
+}
 
 struct child {
 	char *buf;                  /* strdup of the -c spec; name/argv point into it */
@@ -274,7 +287,7 @@ static void schedule_restart(struct child *c, int64_t now, int64_t ran_ms, const
 
 	/* 5 min up implies healthy: a silent child is killed at 60 s or 5 s.
 	 * Forget the failure history too, so GIVE_UP needs 10 fresh failures. */
-	if (ran_ms >= HEALTHY_MS) {
+	if (ran_ms >= policy_ms(HEALTHY_MS)) {
 		c->backoff_i = 0;
 		c->gave_up = 0;
 		c->fail_n = 0;
@@ -285,7 +298,8 @@ static void schedule_restart(struct child *c, int64_t now, int64_t ran_ms, const
 	c->fail_ms[c->fail_n % FAIL_LIMIT] = now;
 	c->fail_n++;
 	/* After the store, slot fail_n % FAIL_LIMIT holds the 10th-newest failure. */
-	if (c->fail_n >= FAIL_LIMIT && now - c->fail_ms[c->fail_n % FAIL_LIMIT] <= FAIL_WINDOW_MS) {
+	if (c->fail_n >= FAIL_LIMIT &&
+	    now - c->fail_ms[c->fail_n % FAIL_LIMIT] <= policy_ms(FAIL_WINDOW_MS)) {
 		if (!c->gave_up)
 			logmsg("GIVE_UP %s failures=%d window_s=%d retry_s=%d", c->name,
 			       FAIL_LIMIT, FAIL_WINDOW_MS / 1000, GIVE_UP_RETRY_MS / 1000);
@@ -293,7 +307,7 @@ static void schedule_restart(struct child *c, int64_t now, int64_t ran_ms, const
 	}
 	if (c->gave_up)
 		delay_s = GIVE_UP_RETRY_MS / 1000;
-	c->next_start_ms = now + (int64_t)delay_s * 1000;
+	c->next_start_ms = now + policy_ms((int64_t)delay_s * 1000);
 	logmsg("RESTART %s %s in_s=%u", c->name, why, delay_s);
 }
 
@@ -365,12 +379,16 @@ static int read_signals(struct sup *s, int *stop)
 /* When c next needs attention (ms), or -1 if it's waiting for its reap. */
 static int64_t child_due(const struct child *c)
 {
+	int64_t first = policy_ms(FIRST_BEAT_MS);
+
 	if (c->pid == 0)
 		return c->next_start_ms;
 	if (c->killed)
 		return -1;
+	if (first < 1000)
+		first = 1000;  /* -T: a slow asan/valgrind start must still get to beat 0 */
 	return c->last_beat_ms >= 0 ? c->last_beat_ms + SILENCE_MS
-				    : c->started_ms + FIRST_BEAT_MS;
+				    : c->started_ms + first;
 }
 
 /* Acts on every due child (SIGKILL the silent, start the backed-off), then returns
@@ -530,7 +548,7 @@ int main(int argc, char **argv)
 	size_t i, j;
 	int opt, ret = 1, stop = 0;
 
-	while ((opt = getopt(argc, argv, "c:Ww:r:")) != -1) {
+	while ((opt = getopt(argc, argv, "c:Ww:r:T:")) != -1) {
 		switch (opt) {
 		case 'c':
 			if (s.n == MAX_CHILDREN) {
@@ -543,12 +561,29 @@ int main(int argc, char **argv)
 		case 'W': s.wdt_path = NULL; break;
 		case 'w': s.wdt_path = optarg; break;
 		case 'r': s.ring_name = optarg; break;
+		case 'T': {
+			char *end;
+			long v;
+
+			errno = 0;
+			v = strtol(optarg, &end, 10);
+			if (errno || end == optarg || *end || v < 1 || v > MAX_TIME_DIV) {
+				logmsg("-T '%s': want 1..%d", optarg, MAX_TIME_DIV);
+				goto out;
+			}
+			time_div = v;
+			break;
+		}
 		default:
 			goto usage;
 		}
 	}
 	if (optind != argc || s.n == 0)
 		goto usage;
+	if (time_div > 1 && s.wdt_path) {
+		logmsg("-T is for tests only and needs -W");
+		goto out;
+	}
 	for (i = 0; i < s.n; i++)
 		for (j = 0; j < i; j++)
 			if (strcmp(s.c[i].name, s.c[j].name) == 0) {
@@ -576,6 +611,8 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	logmsg("START children=%zu watchdog=%s", s.n, s.wdt_path ? s.wdt_path : "off");
+	if (time_div > 1)
+		logmsg("TEST_TIMING divisor=%lld", (long long)time_div);
 	if (s.wdt_path && wdt_open(&s, now_ms()) != 0)
 		goto out;  /* before any child: nothing to stop */
 
@@ -622,7 +659,7 @@ shutdown:
 	goto out;
 
 usage:
-	fprintf(stderr, "usage: %s [-W] [-w watchdog] [-r ring] -c 'name path [args...]' ...\n",
+	fprintf(stderr, "usage: %s [-W] [-w watchdog] [-r ring] [-T div] -c 'name path [args...]' ...\n",
 		argv[0]);
 out:
 	/* Not disarmed on an unclean exit: the hardware watchdog stays as the backstop. */
