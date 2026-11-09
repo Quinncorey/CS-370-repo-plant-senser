@@ -55,6 +55,9 @@ UI: plant-ui + plantctl  [Q]   (claimed 2026-11-05)  (changed)
     (test_led_pattern, test_ui); the page says each in words and blanks the numbers
     (app.js, checked through a fake DOM with real JSON). A storage fault is headed
     "Storage problem" (ddccb74). To tick: after a look in a real browser.
+    Done 2026-11-09 [FAKE data]: real browser over an ssh tunnel to plant-ui -n on
+    127.0.0.1:8080 (damascus) with fake_analyzer: probe, storage and water_soon+synth
+    each showed as expected (Quinn).
     Moved 2026-11-09: the two proto.h questions to FOR LARRY (above BLOCKED ON THE PI).
 
 Build, config, deploy  [L drafts, Q reviews]
@@ -224,10 +227,16 @@ B. LED on GPIO17 (plant-ui)
 C. Dashboard on :8080 (plant-ui)
 [ ] Same run but `-l 0.0.0.0` (the default): from a laptop or phone on the SAME home
     network open http://<pi address>:8080 and check it loads and updates live.
-[ ] Look at the page itself (layout, colours, phone width, light and dark); restart the
+[x] Look at the page itself (layout, colours, phone width, light and dark); restart the
     fake with probe, storage, water_soon+synth and check the words and banners.
-[ ] Stop plant-ui while the page is open: "Lost connection to the device" shows, and
+    Done off-Pi 2026-11-09 [FAKE data] in a real browser (ssh tunnel to damascus, plant-ui
+    -n on loopback): all three states as expected (Quinn). Phone width and light/dark
+    were not reported separately.
+[x] Stop plant-ui while the page is open: "Lost connection to the device" shows, and
     it recovers by itself when plant-ui comes back.
+    Done off-Pi 2026-11-09 [FAKE data]: SIGTERM -> exit 0, banner shown; restart ->
+    reconnected and recovered without a reload (Quinn). In -n dry run the final
+    "LED off" isn't logged (led_out_close returns early with no line); item B checks it.
 [ ] Pull the network cable: the LED and plantctl keep working (CLAUDE.md: the device
     works fully offline).
 [ ] Optional, only if easy: a request from a non-LAN address (e.g. a router
