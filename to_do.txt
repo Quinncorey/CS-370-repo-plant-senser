@@ -49,19 +49,13 @@ UI: plant-ui + plantctl  [Q]   (claimed 2026-11-05)  (changed)
     Step 5: full make memcheck green 2026-11-05 (exit 0, 23/23, 233 s). Step 6: this
     list + the on-Pi checklist below. The UI is code-complete off-Pi; what's left is
     on the Pi or in a real browser.
-[ ] Show "probe fault" and storage-fault states honestly.  (new)
+[X] Show "probe fault" and storage-fault states honestly.  (new)
     Partly 2026-11-05: plantctl prints both as words and hides the numbers they make
     unusable (tested); the LED blinks FAST for either, whatever the state says
     (test_led_pattern, test_ui); the page says each in words and blanks the numbers
     (app.js, checked through a fake DOM with real JSON). A storage fault is headed
     "Storage problem" (ddccb74). To tick: after a look in a real browser.
-[ ] Raise with Larry (proto.h): eval #7 needs an EVENT push on a button press; proto.h
-    only promises one on a state change.  (new)
-[ ] Raise with Larry (proto.h): after silence the UI reconnects, and the analyzer sends a
-    SNAPSHOT on every accept, so an analyzer whose model pass hangs but whose socket
-    still accepts would look "recovered" every 150 s. Options: the snapshot's
-    data_age_s / PM_RS_STALE carries the truth (UI shows the age), or the UI stays
-    SILENT until a PERIODIC or EVENT push arrives.  (new)
+    Moved 2026-11-09: the two proto.h questions to FOR LARRY (above BLOCKED ON THE PI).
 
 Build, config, deploy  [L drafts, Q reviews]
 [ ] Makefile: add sampler, analyzer, supervisor, plant-ui, plantctl to `all` and to
@@ -133,6 +127,17 @@ M6 (Weeks 15-16): DEMO DAY
 [ ] Each partner prepares their defense: own subsystems, one cross-boundary question, one
     PROMPTLOG episode.
 [ ] Practice a small live modification in your own subsystem.
+
+
+FOR LARRY: proto.h QUESTIONS  (moved from the UI section 2026-11-09; proto.h is a
+-----------------------------  cross-boundary contract and analysis is unclaimed)
+[ ] Raise with Larry (proto.h): eval #7 needs an EVENT push on a button press; proto.h
+    only promises one on a state change.  (new)
+[ ] Raise with Larry (proto.h): after silence the UI reconnects, and the analyzer sends a
+    SNAPSHOT on every accept, so an analyzer whose model pass hangs but whose socket
+    still accepts would look "recovered" every 150 s. Options: the snapshot's
+    data_age_s / PM_RS_STALE carries the truth (UI shows the age), or the UI stays
+    SILENT until a PERIODIC or EVENT push arrives.  (new)
 
 
 BLOCKED ON THE PI  (gathered 2026-11-08; Larry has the board, which isn't working yet)
