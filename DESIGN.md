@@ -4,9 +4,9 @@ The diagram was made by Claude after we gave it the design specs.
 
 • Mechanism mapping. For each chosen menu item: which component implements it, and a justification from the user’s requirements (“the vibration analysis is meaningless above 2 ms of sampling jitter, hence SCHED_FIFO”). 
 Crash-consistent log, implemented by plant-store: records are appended with CRC32 and sequence numbers and fsynced once per minute to microSD. The analyzer needs an unbroken 24h moisture history to compute its watering trend, so a power cut may cost at most one minute of data and must never leave a corrupt log, hence checksummed appends with periodic fsync. Each 32 B record holds one 10 s aggregate of soil moisture, temperature and humidity (~276 KB/day). Barometric pressure is not logged: the record has no room for it and the watering model doesn't use it.
-Supervision, implemented by plant-supervisor and the hardware watchdog: each process heartbeats at 1Hz and is restarted after 5s of silence, and the supervisor pets bcm2835_wdt with a 15s timeout. The monitor runs unattended, so no single hung process, including the supervisor, may silently stop logging, hence software restart backed by a hardware reset.
+Supervision, implemented by plant-supervisor and the hardware watchdog: each process heartbeats at 1Hz and is restarted after 5s of silence, and the supervisor pets the hardware watchdog (/dev/watchdog; Pi 5 driver name to be confirmed from dmesg) with a 15s timeout. The monitor runs unattended, so no single hung process, including the supervisor, may silently stop logging, hence software restart backed by a hardware reset.
 These are the only two menu items we claim. There is no custom kernel module: the sampler reads the ADS1115 and BME280 itself through the stock i2c-dev driver (ioctl I2C_RDWR on /dev/i2c-1) and reads the button through the GPIO character device. The ADS1115 ALERT/RDY pin is not wired, so there is no sensor interrupt. Menu items A (char driver), B (threaded IRQ) and F (shared-memory ring) are not claimed; the ring below is plumbing, not a graded mechanism.
-Data path: plant-sampler -> shared-memory ring (32 B 10 s aggregates, 0.1 Hz, 64 slots ≈ 10 min of buffer) -> plant-store -> message queue (8 B summary after each append) -> plant-analyzer -> Unix socket (push, 1/min + events) -> plant-ui (HTTP dashboard on :8080, LAN only, plus a status LED on GPIO17) and plantctl.
+Data path: plant-sampler -> shared-memory ring (32 B 10 s aggregates, 0.1 Hz, 64 slots ≈ 10 min of buffer) -> plant-store -> message queue (8 B summary after each append) -> plant-analyzer -> Unix socket (push, 1/min + events) -> plant-ui (HTTP dashboard on :8080, LAN only, plus a status LED on GPIO17) and plantctl. The dashboard updates live over server-sent events and refuses non-LAN peers.
 The LED shows the analyzer state, so it is never dark when things are fine: OK is a 50 ms blip every 10 s, NOT_READY a blip every 2 s, WATER_SOON 1 s on / 1 s off, WATER_NOW solid, OVERWATERED and ENV_WARNING a double blip every 3 s, and SENSOR_FAULT, a storage fault, or no message from the analyzer for 150 s a 5 Hz blink. When the data is synthesized or replayed, three quick blips every 30 s are added on top of the pattern, so the light is labeled too. The analyzer only sees records the store has already appended, so its live view matches what it rebuilds from the log after a restart.
 
 
@@ -21,7 +21,7 @@ What the log shows
 Soil probe (Gikfun EK1940)
 Disconnected, corroded, or pulled out of the soil
 Reading stuck at a rail, outside the calibrated dry–wet range, or flat over a whole 10s window
-Sampler marks moisture invalid; analyzer excludes it and makes no watering decision; UI shows "probe fault"
+Sampler marks moisture invalid; analyzer excludes it and makes no watering decision; dashboard says "Sensor problem: soil probe fault" and blanks the reading; plantctl prints "probe fault"
 SENSOR_FAULT soil reason=range|flat value=…, then SENSOR_RECOVERED soil
 ADS1115 ADC
 Stops responding, or a conversion never completes
@@ -46,7 +46,7 @@ RING_FULL dropped=N (first drop, then at most once a minute), RING_FULL cleared 
 Kernel (any hang)
 Kernel lockup or oops that freezes the system
 Supervisor can't run, so the watchdog isn't petted
-bcm2835_wdt hard-resets the board at 15s
+the hardware watchdog hard-resets the board at 15s
 Boot marker after reset; sequence gap in the log
 plant-sampler
 Crash or hang
@@ -71,7 +71,7 @@ Boot marker, SEQ_GAP from=… to=…
 microSD / ext4
 Card full, or write errors as the card wears out
 write()/fsync() returns ENOSPC or EIO
-ENOSPC: delete the oldest segments. EIO: hold records in memory, flag storage fault in UI
+ENOSPC: delete the oldest segments. EIO: hold records in memory, flag storage fault in UI (the dashboard says "Storage problem"); an fdatasync EIO exits 2 so the supervisor restarts the store and recovery re-checks the tail
 LOG_ROTATE deleted=…; EIO goes to the system journal, since the log itself may be unwritable
 plant-analyzer
 Crash or hang
@@ -87,7 +87,7 @@ plant-supervisor
 Crash or hang
 Stops petting the watchdog
 Hardware watchdog resets the board at 15 s
-Boot marker after reset; ideally a reset-reason field
+Boot marker after reset; BOOT reset_reason=… bootstatus=0x… on the supervisor's next start
 plants.db
 Missing or corrupt at start or on SIGHUP
 SQLite open/query error
@@ -113,9 +113,9 @@ CLOCK_UNSYNCED, then CLOCK_SYNCED offset=…
 
 • Storage and data. What is stored, at what rate, in what format, with what retention, and what happens to it when the power dies mid-write.
 
-Sensor data goes to an append-only log on the microSD card (ext4), written only by plant-store. The log is a series of segment files (seg-<firstseq>.plog, rolled at 4 MB), each a sequence of fixed 32 B records, one per 10 s aggregate (0.1 Hz, 8,640 records ≈ 276 KB/day). A record is a 16 B header (CRC32 over the rest of the record, magic number, log flags such as GAP, sequence number) and a 16 B aggregate: monotonic seconds and a boot counter, mean soil moisture as a fraction of the pot's calibrated range, the soil spread (max − min) over the window, temperature, humidity, flags (SYNTH, REPLAY, TIME_UNSYNCED, soil invalid, BME280 invalid), and the number of 1 Hz reads in the window. The sampler pushes the record into the ring with sequence number and CRC empty; the store stamps both, appends, and fsyncs once a minute. Wall time is not stored per record; it is recovered from the CLOCK_SYNCED offset=… markers in the log.
-Retention: on ENOSPC, or past the configured size or age limit, the store deletes the oldest sealed segments (LOG_ROTATE deleted=…).
-Power cut mid-write: a record is durable once the fsync after it returns, so a cut loses at most the last minute. On the next start the store scans the tail of the last segment and truncates at the first record whose CRC or sequence number is wrong (RECOVERY truncated N bytes at seq S), so a torn write never leaves a corrupt log. Records are ordered by sequence number, not timestamp, because wall time is unknown until NTP syncs.
+Sensor data goes to an append-only log on the microSD card (ext4), written only by plant-store. The log is a series of segment files (seg-<firstseq>.plog, firstseq in 16 hex digits, rolled at 4 MB ≈ 15 days). Each holds fixed 32 B records in host byte order, one per 10 s aggregate: 0.1 Hz, so 8,640 records = 276,480 B/day. bench_plog -K measured exactly that on synthesized data, so segments add no overhead. A record is a 16 B header (CRC32 over bytes 4–31, magic number "PL", log flags, 64-bit sequence number) and a 16 B payload. The usual payload is an aggregate: monotonic seconds and a boot counter, mean soil moisture as a fraction of the pot's calibrated range, the soil spread (max − min) over the window, temperature, humidity, flags (SYNTH, REPLAY, TIME_UNSYNCED, soil invalid, BME280 invalid), and the number of 1 Hz reads in the window. Two log flags mark other payloads. GAP counts aggregates lost upstream, as on a ring overrun or a full storage-fault hold. EVENT is a button press with its GPIO line-event timestamp, or the BOOT marker the store appends on each new kernel boot. The sampler pushes the record into the ring with sequence number and CRC empty; the store stamps both, appends, and calls fdatasync once a minute. Wall time is not stored per record. It is recovered from the store's CLOCK_SYNCED offset=… boot=… output line for that boot.
+Power cut mid-write: a record is durable once the fdatasync after it returns, so a cut loses at most the last minute (6 records). On the next start the store scans the last segment and truncates it at the first record whose CRC, magic number or sequence number is wrong. A torn write therefore never leaves a corrupt log, and the store logs "recovered <dir>: next_seq N, K segment(s), B torn bytes dropped". Sequence numbers handed out but never made durable are not reused: a seqmark file reserves them ahead of use. After an unclean reset the store skips past the mark and logs SEQ_GAP from=… to=…, so a reader can see exactly where data may be missing. Records are ordered by sequence number, not timestamp, because monotonic time restarts every boot and wall time is unknown until NTP syncs.
+Retention: nothing is deleted on a schedule. At 276 KB/day a year is about 100 MB, so the card won't fill within the project. If it does, a write that fails with ENOSPC deletes the oldest sealed segment and retries (LOG_ROTATE deleted=1 …). plant-store also accepts -m max_bytes and -a max_days for a size or age limit, checked after each sync; the shipped systemd unit sets neither.
 SQLite (plants.db) holds configuration only: species profiles and calibration. It is read at start and on SIGHUP and is never on the sensor-data path.
 
 
@@ -131,7 +131,7 @@ Capacitive probe (under $10) through an ADS1115 ADC
 Readings are relative to a per-pot two-point calibration and shift with soil type and temperature. Claim narrowed: we report "percent of this pot's range", never volumetric water content, and we don't compare pots with different soil.
 Plant thresholds
 A curated horticultural database with measured thresholds per species
-A hand-built table of about 15 common houseplants from extension-service care guides
+A hand-built table of 10 common houseplants from extension-service care guides
 Thresholds are coarse bands ("dry", "moderate", "moist"), not measured values. Claim narrowed: reminders are "within the species' recommended band", not optimal for plant health.
 Test duration
 Weeks of real drying cycles per species
