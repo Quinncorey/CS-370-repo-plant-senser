@@ -102,6 +102,9 @@ M5 (Week 15): FINAL SUBMISSION
 -------------------------------
 Soak and evaluation:
 [ ] Measure KB/day against the 276 KB/day estimate (make bench / plog size).  (changed)
+    SYNTH, off-Pi 2026-11-08: `build/bin/bench_plog -K` writes 8640 records (one day at
+    0.1 Hz, synced every 6) -> 276480 B in 1 segment = 276.5 KB/day, +0.00%: the plog
+    adds no per-segment overhead. To tick: plog size after a day of the real soak.
 [ ] Label every replayed or synthesized result in logs, reports, and the demo.
 [ ] EVALUATION.md with a limitations section closing the loop on the constraints table
     (soil probe, plant thresholds, test duration, no RTC, Pi heat, no UPS, watering

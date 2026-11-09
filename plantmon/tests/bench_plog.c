@@ -1,8 +1,9 @@
 /* bench_plog.c: fsync-interval sweep for the mechanism D write-up (SYNTH data)
  *
- * usage: bench_plog [-t secs_per_policy] [-r records_per_s] [-d dir] [-D blockdev]
+ * usage: bench_plog [-t secs_per_policy] [-r records_per_s] [-d dir] [-D blockdev] [-K]
  *   defaults: -t 60 -r 24 (8 plants x 3 readings/s) -d $TMPDIR/benchplog
  *   -D mmcblk0  also report device sectors written (device-wide, so keep the Pi idle)
+ *   -K          instead of the sweep: bytes on disk for one day at 0.1 Hz (KB/day)
  *
  * Appends one batch per second (as plant-store does) and syncs per policy:
  * every record, every batch, every 10 s, every 60 s. For each it reports
@@ -18,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -165,6 +167,70 @@ out:
 	return ret;
 }
 
+/* -K: one synthetic day at the real rate (one 32 B aggregate per 10 s), written
+ * without sleeping, synced once per 60 s of data like plant-store, then the
+ * bytes on disk compared with the 276 KB/day estimate (8640 x 32 B). */
+static int size_day(const char *dir)
+{
+	enum { PER_DAY = 86400 / 10, PER_SYNC = 6 };
+	char p[PATH_MAX];
+	uint64_t bytes = 0;
+	size_t files = 0;
+	struct plog *log;
+	struct dirent *de;
+	struct stat st;
+	DIR *d;
+	int ret = -1;
+
+	rm_dir(dir);
+	log = plog_open(dir, 0, NULL);
+	if (!log)
+		return -1;
+	for (uint32_t i = 0; i < PER_DAY; i++) {
+		struct plog_rec r = { .agg = { .mono_s = i * 10, .soil = 5000, .n = 10,
+					       .flags = PS_F_SYNTH } };
+
+		if (plog_append(log, &r, 1) != 0 ||
+		    ((i + 1) % PER_SYNC == 0 && plog_sync(log) != 0)) {
+			fprintf(stderr, "bench_plog: write failed at record %" PRIu32 "\n", i);
+			goto close;
+		}
+	}
+	ret = 0;
+close:
+	if (plog_close(log) != 0)
+		ret = -1;
+	if (ret != 0)
+		goto out;
+	d = opendir(dir);
+	if (!d) {
+		perror(dir);
+		ret = -1;
+		goto out;
+	}
+	while ((de = readdir(d))) {
+		snprintf(p, sizeof(p), "%.2000s/%.255s", dir, de->d_name);
+		if (stat(p, &st) != 0) {
+			perror(p);
+			ret = -1;
+			break;
+		}
+		if (S_ISREG(st.st_mode)) {
+			bytes += (uint64_t)st.st_size;
+			files++;
+		}
+	}
+	closedir(d);
+	if (ret == 0)
+		printf("bench_plog -K (SYNTH data): %d records = one day at 0.1 Hz\n"
+		       "on disk: %" PRIu64 " B in %zu file(s) = %.1f KB/day; estimate 276480 B"
+		       " (276.5 KB/day), %+.2f%%\n",
+		       PER_DAY, bytes, files, bytes / 1000.0, (bytes - 276480.0) / 2764.80);
+out:
+	rm_dir(dir);
+	return ret;
+}
+
 int main(int argc, char **argv)
 {
 	static const struct policy pols[] = {
@@ -173,20 +239,23 @@ int main(int argc, char **argv)
 	const char *tmp = getenv("TMPDIR"), *dev = NULL;
 	char dir[PATH_MAX];
 	unsigned secs = 60, rate = 24;
-	int opt;
+	int opt, kday = 0;
 
 	snprintf(dir, sizeof(dir), "%.2000s/benchplog", tmp ? tmp : "/tmp");
-	while ((opt = getopt(argc, argv, "t:r:d:D:")) != -1) {
+	while ((opt = getopt(argc, argv, "t:r:d:D:K")) != -1) {
 		switch (opt) {
 		case 't': secs = (unsigned)strtoul(optarg, NULL, 10); break;
 		case 'r': rate = (unsigned)strtoul(optarg, NULL, 10); break;
 		case 'd': snprintf(dir, sizeof(dir), "%.2000s", optarg); break;
 		case 'D': dev = optarg; break;
+		case 'K': kday = 1; break;
 		default:
-			fprintf(stderr, "usage: %s [-t secs] [-r records_per_s] [-d dir] [-D blockdev]\n", argv[0]);
+			fprintf(stderr, "usage: %s [-t secs] [-r records_per_s] [-d dir] [-D blockdev] [-K]\n", argv[0]);
 			return 1;
 		}
 	}
+	if (kday)
+		return size_day(dir) ? 1 : 0;
 	if (secs == 0 || rate == 0 || secs > 86400 || rate > 100000) {
 		fprintf(stderr, "bench_plog: need 1 <= secs <= 86400 and 1 <= rate <= 100000\n");
 		return 1;
