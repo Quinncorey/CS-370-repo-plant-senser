@@ -1,0 +1,50 @@
+# plant-senser: evaluation
+
+Drafted 2026-11-09 in Quinn's session; Larry to review.
+
+Status: nothing in this file has been measured on the Raspberry Pi yet. The board isn't
+working (Larry has it), so the 48 h soak and every on-board evaluation are still to run.
+What exists today is off-Pi evidence from the lab machine (damascus), using synthesized
+[SYNTH] or fake [FAKE] data and the real daemon binaries. It shows the software behaves
+as designed; it does not show the hardware targets are met. Each result below says which
+kind it is, the command that produced it, and the date.
+
+Labels: [SYNTH] = sampler -S synthesized readings; [FAKE] = fake_analyzer or fake_child
+stand-ins; [REPLAY] = recorded data replayed; no label = real sensors on the Pi.
+
+## Results against the targets in DESIGN.md
+
+| # | Measurement | Target | Status | Result so far |
+|---|---|---|---|---|
+| 1 | Sampling rate and jitter (24 h) | Mean 1.00 Hz ± 1%; p99 interval 1 s ± 50 ms | Not yet run | Needs the real T1 timerfd on the Pi |
+| 2 | Data loss, normal (7 days) | 0 sequence gaps | Off-Pi evidence only | 1 h hand run 2026-11-07 [SYNTH], supervisor + store + sampler -S + plant-ui: next_seq 367 in 3607 s (~361 expected, +1.7%), 0 RESTART. Gaps not yet counted with plog_fsck; 7-day run pending |
+| 3 | Data loss on power cut (20 pulls) | ≤ 60 s lost per cut; 0 unrecoverable logs | Off-Pi evidence only | crashsim in make test, 2026-11-09 [SYNTH]: 200 SIGKILLs at a random 0-3 ms, 109,799 records, 0 violations (recovery always succeeds, seq never goes backwards). Process crashes only: page-cache loss needs real power pulls |
+| 4 | Process recovery (kill -9 / SIGSTOP, 10x each) | Restart within 6 s; 0 records lost (sampler, store) | Off-Pi evidence only | test_supervisor [FAKE children]: kill -9 and SIGSTOP of a child each beat again within 6 s, at real timing. Not yet run 10x per real daemon |
+| 5 | Watchdog recovery (SIGSTOP supervisor, 5x) | Reset within 15-17 s; logging within 90 s | Not yet run | Needs /dev/watchdog on the Pi; checklist A in to_do.txt |
+| 6 | Sensor fault detection (5 unplugs each) | Fault logged within 20 s; other sensor keeps logging | Off-Pi evidence only | test_sampler (fake I2C): SENSOR_FAULT bme280 reason=nack and ADC_TIMEOUT are logged. Time-to-fault not measured; real unplugs pending |
+| 7 | Event latency (20 presses) | p95 under 2 s, GPIO timestamp_ns → dashboard | Not yet run | Needs the analyzer and the button. plant-ui adds 0 ms measured push latency (UDS push → SSE, 2026-11-05 [FAKE]) |
+| 8 | Storage growth (7 days) | ≤ 350 KB/day | Off-Pi evidence only | bench_plog -K 2026-11-08 [SYNTH]: 8640 records = 276,480 B = 276.5 KB/day, +0.00% vs the 276 KB/day estimate. Real 7-day plog size pending |
+| 9 | Resource use (pidstat, 24 h) | Total CPU < 5%; total memory < 50 MB | Off-Pi evidence only | 1 h hand run 2026-11-07 [SYNTH]: fds flat from t=300 to 3600 s (store 8, sampler 5, ui 6, supervisor 7), RSS +8 KB max. CPU and the analyzer not measured |
+| 10 | Sensor accuracy | BME280 ± 1 °C at 3 temperatures; probe repeatable ± 3% of range | Not yet run | Needs the sensors |
+
+Forecast accuracy (predicted vs actual time to threshold) is not a numbered target in
+DESIGN.md. It waits on the analyzer and the recorded drying cycle; the method is still
+to be decided (to_do.txt, Analyzer).
+
+## Limitations: closing the loop on the constraints table
+
+Each row is one constraint from DESIGN.md's "Constraints and substitutions" table: what
+we narrowed the claim to, which evaluation tests it, and what is still unproven. "Pending"
+means the evaluation has not run; it is filled in after the soak.
+
+| Constraint | What DESIGN.md claimed | Tested by | Result | Still unproven |
+|---|---|---|---|---|
+| Soil probe (capacitive, not volumetric) | "Percent of this pot's calibrated range" only; no comparison between pots | #10 (repeatability, 5 dips each); #6 (probe fault) | Pending | The two-point dry/wet calibration hasn't been done, so no percent reading exists yet from the real probe. Drift with soil temperature isn't measured or corrected |
+| Plant thresholds (hand-built, coarse) | Reminders are "within the species' recommended band", not optimal for plant health | Not testable by a measurement; the 10-row species_seed.sql is the evidence | Table exists (10 species; ~15 were planned) | Whether the bands suit a real plant. Only a long run with a real user (The Reach, optional) would show it |
+| Test duration (days per drying cycle) | One accelerated real cycle (small pot, fan) plus replay up to 1000×, every replayed result labeled | Forecast accuracy, predicted vs actual | Pending: the analyzer, the recorded cycle and replay mode don't exist yet | A fan-dried small pot dries faster than a houseplant pot, so forecasts may not carry over to 5-10 day cycles |
+| Timekeeping (no RTC) | Records carry monotonic time + boot counter; wall time comes from CLOCK_SYNCED markers; records ordered by sequence number | #3 (power cuts reboot without network time); test_store_clock [SYNTH] | Off-Pi: test_store_clock passes | A boot with no network: we haven't shown how long records stay without wall time, or how the report presents them |
+| Temperature accuracy (Pi heat) | BME280 on a 20 cm cable; offset measured against a reference thermometer | #10 (± 1 °C at 3 temperatures) | Pending | Until the offset is measured, every temperature we report is uncorrected and may read 1-3 °C high |
+| Power (no UPS) | Up to 60 s of loss per outage, never a corrupt log (mechanism D) | #3 (20 random power pulls) | Off-Pi: crashsim covers process kills only | Real page-cache loss and microSD behavior on a power cut |
+| Watering detection (button + jump) | A small top-up may not register; a forgotten press leaves only jump detection | #7 (button latency); analyzer tests on replayed curves | Pending: the analyzer isn't written | How small a watering the +10-point jump rule misses |
+| Actuator (optional relay + pump) | Time-limited to 30 s, no feedback on volume; may be dropped | Failure table rows RELAY_TIMEOUT, WATERING_NO_EFFECT | Not built | Whether the relay is kept at all; if dropped, the evaluation says so and the claim is the reminder only |
+| Pressure (not logged) | No room in the 32 B record; the watering model doesn't use it | #8 (storage growth assumes no pressure) | Off-Pi: 276.5 KB/day without pressure [SYNTH] | Nothing, as long as the model doesn't need it. If it ever does, the record format changes |
