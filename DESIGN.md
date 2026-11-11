@@ -105,7 +105,7 @@ Stuck or bouncing, or GPIO line unavailable
 Debounce, plus more than ~10 presses/day; line request fails at start; gaps in the kernel's event sequence number
 Ignore extra presses; without the line, run without the button
 BUTTON_IGNORED reason=bounce|rate; BUTTON_UNAVAILABLE; BUTTON_EVENTS_LOST n=…
-Relay + pump (optional)
+Relay + pump (optional; not built as of 2026-11-10, may be dropped)
 Stuck on or stuck off
 No direct feedback; moisture doesn't rise after a watering command
 Relay forced off after 30 s; analyzer flags "watering had no effect"
