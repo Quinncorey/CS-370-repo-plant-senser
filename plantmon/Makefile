@@ -29,7 +29,7 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/test_agg $(BUILD)/bin/test_ring_prod $(BUILD)/bin/test_synth \
              $(BUILD)/bin/test_pipeline $(BUILD)/bin/fake_child $(BUILD)/bin/test_supervisor \
              $(BUILD)/bin/fake_analyzer $(BUILD)/bin/test_plantctl $(BUILD)/bin/test_led_pattern \
-             $(BUILD)/bin/test_ui $(BUILD)/bin/test_http
+             $(BUILD)/bin/test_ui $(BUILD)/bin/test_http $(BUILD)/bin/plog_count
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
@@ -103,6 +103,11 @@ $(BUILD)/bin/test_crc32: $(BUILD)/tests/test_crc32.o $(BUILD)/include/crc32.o
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 $(BUILD)/bin/test_plog: $(BUILD)/tests/test_plog.o $(PLOG_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+# Eval #2 log census (read-only); built with the tests, not run by them.
+$(BUILD)/bin/plog_count: $(BUILD)/tests/plog_count.o $(PLOG_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 

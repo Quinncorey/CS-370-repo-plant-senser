@@ -1,6 +1,13 @@
 Architecture. A diagram in the spirit of Figure 1: processes, threads, kernel components, data flows, and rates on every arrow. 
 ![plantmon architecture: D (plant-store) and E (plant-supervisor)](plantmon-architecture.png)
 The diagram was made by Claude after we gave it the design specs.
+Diagram notes (2026-11-09): the image is from M2 and has no editable source, so these corrections are listed here instead of redrawn. The text and the changelog at the end are authoritative.
+- Kernel driver names: i2c-bcm2835 and bcm2835_wdt are Pi 4-era. The board is a Pi 5, where I2C and GPIO go through RP1; the real names will be taken from dmesg on the board before the diagram is redrawn.
+- BME280: "temp+RH+press" should read temp + RH. Pressure is read by the chip but not logged.
+- Store → microSD: "~350 KB/day" should read 276 KB/day (8,640 × 32 B records, measured with bench_plog -K on synthesized data).
+- Ring arrow: should also say 64 slots (≈ 10 min of buffer).
+- gpiolib box: "via libgpiod" is wrong. The sampler and plant-ui use the GPIO character device (v2 ioctls) directly, with no library.
+- plant-ui: missing the status LED on GPIO17 (output, driven by plant-ui), and "HTTP 0.2 Hz" should read HTTP + server-sent events (live push, 1/min + events).
 
 • Mechanism mapping. For each chosen menu item: which component implements it, and a justification from the user’s requirements (“the vibration analysis is meaningless above 2 ms of sampling jitter, hence SCHED_FIFO”). 
 Crash-consistent log, implemented by plant-store: records are appended with CRC32 and sequence numbers and fsynced once per minute to microSD. The analyzer needs an unbroken 24h moisture history to compute its watering trend, so a power cut may cost at most one minute of data and must never leave a corrupt log, hence checksummed appends with periodic fsync. Each 32 B record holds one 10 s aggregate of soil moisture, temperature and humidity (~276 KB/day). Barometric pressure is not logged: the record has no room for it and the watering model doesn't use it.
@@ -36,7 +43,7 @@ SENSOR_FAULT bme280 reason=nack|id|range, then SENSOR_RECOVERED bme280
 I2C bus
 SDA held low (bus stuck)
 Both devices fail at once
-Sampler attempts bus recovery; if it persists, all I2C readings marked missing
+Sampler closes and reopens /dev/i2c-1 and re-probes both chips, every 10 s while the bus stays stuck (userspace can't clock SCL itself while the stock driver owns the pins); until a chip answers, all I2C readings are marked missing
 I2C_BUS_STUCK, I2C_RECOVERY ok|failed
 Sampler-to-store ring
 Ring full because the store is down or fell behind for more than ~10 min (64 slots)
@@ -98,7 +105,7 @@ Stuck or bouncing, or GPIO line unavailable
 Debounce, plus more than ~10 presses/day; line request fails at start; gaps in the kernel's event sequence number
 Ignore extra presses; without the line, run without the button
 BUTTON_IGNORED reason=bounce|rate; BUTTON_UNAVAILABLE; BUTTON_EVENTS_LOST n=…
-Relay + pump (optional)
+Relay + pump (optional; not built as of 2026-11-10, may be dropped)
 Stuck on or stuck off
 No direct feedback; moisture doesn't rise after a watering command
 Relay forced off after 30 s; analyzer flags "watering had no effect"
@@ -227,5 +234,41 @@ Subsystems: sampler, store (mechanism D), ring, data schema and species profiles
 
 • AI-use plan. What you’ll use Claude Code for, what you won’t, and how you’ll keep the Section 3.3 boundary visible in your repository (e.g., the product source tree contains no network client but the LAN interface). 
 
-Use Claude to write the code not in the code, otherwise open session. 
-Use it to help with process work and interaction of instructions and parameters in plan language 
+Claude Code is used to build the project, never inside it. (Rewritten 2026-11-09; the M2 version was two lines.)
+
+What we use it for:
+- Planning: each multi-file or algorithmic change starts as a plan in plain language (what, why, what to decide, done when), and nothing is written until the session owner approves it.
+- Code: written in small reviewed chunks (about 50-200 lines at a time), each explained before it goes in, in C17 with -Wall -Wextra -Werror. A change counts as done only when make, make test and make asan pass, with the output shown.
+- Tests and review: writing unit and pipeline tests, fake devices (fake I2C, fake_child, fake_analyzer), and hostile reviews of our own plans and code.
+- Paperwork: keeping to_do.txt, this document and PROMPTLOG.md consistent with the code, and finding where the M2 design contradicted itself.
+
+What we don't use it for:
+- Nothing in the product calls an LLM, a cloud service or a pretrained model. The watering forecast in plantmon/analyzer/ (least-squares slope, time-to-threshold, the state machine) is our own code with numbers we chose.
+- No commits, branches or pull requests by the agent: the session owner reviews the green output and the message and commits by hand.
+- No hardware fixes from a verbal description: a hardware bug needs real evidence (dmesg, timing capture, i2cdetect) pasted in first.
+- No editing of the other partner's claimed subsystem unless told to, and then the commit message says so. Changes to the shared contracts (plantmon_uapi.h, ring.h, proto.h, schema.sql) need the other partner's review.
+
+How the boundary stays visible in the repository:
+- CLAUDE.md, checked in at the top of the repo, holds these rules, and each session starts by naming whose session it is.
+- The product makes no outbound network connection. Its only outbound connect() calls are to Unix sockets (plant-ui and plantctl to the analyzer), and its only internet socket is plant-ui's dashboard listener on :8080, which refuses any peer that isn't loopback, private or link-local (ui/http.c, tested with 36 addresses in tests/test_http.c). The dashboard page only talks back to the device that served it (one EventSource on /events). Anyone can check this with grep -rnE 'connect *\(|getaddrinfo|curl' plantmon --include=*.c. The binaries link only pthread, rt and sqlite3.
+- The device works with the network cable unplugged. Time sync (NTP) is done by the operating system, not by our code; without it, records keep monotonic time and are marked unsynced.
+- Synthesized or replayed data is labeled (SYNTH/REPLAY flags in every record, [SYNTH] in log lines, three extra LED blips), so no result produced with help from test tooling can pass for real sensor data.
+- PROMPTLOG.md records episodes of working with Claude (revised plans, rejected diffs, partner reviews), and the raw session transcripts are copied into transcripts/ at every milestone.
+
+
+
+• Changelog: what M2 got wrong. The M2 design (this file at a7a0784, plus the M2 design doc) contradicted itself in places and assumed a kernel module we later cut. Rulings 1-6 were made by both partners on 2026-10-24; the full reasoning is in to_do.txt under "Where the M2 doc contradicts itself".
+
+| # | What M2 said | What we built | Why | When / where |
+|---|---|---|---|---|
+| 1 | A custom kernel module (plantsense.ko) reads the sensors on an hrtimer, takes the ADS1115 ALERT/RDY interrupt, and buffers records in a kfifo; menu items A, B, F | No kernel module. The sampler reads I2C itself (ioctl I2C_RDWR on /dev/i2c-1) and the button through the GPIO character device. ALERT/RDY is not wired. Only D and E are claimed | [TO FILL IN: Quinn + Larry, the reason we gave on 2026-10-24] | Ruling 1 and 2, 2026-10-24; kernel/ and the udev rule removed in one agreed commit |
+| 2 | Eval #1 timestamps in plantsense.ko; eval #7 uses the kernel IRQ timestamp | Eval #1: sampler T1 with CLOCK_MONOTONIC. Eval #7: the GPIO line event's timestamp_ns, stored in the log as an EVENT record | Follows from 1 | Ruling 1; Evaluation plan above |
+| 3 | The text and the diagram gave different data paths | The diagram wins: sampler → shm ring → store → mq → analyzer. The analyzer only sees records already appended, so its live view matches its rebuild from the log | One path to test and explain; restarts can't make the analyzer disagree with the log | Ruling 3 |
+| 4 | Ring of 8 slots (≈ 80 s), and a 1024 × 16 B per-second sample ring in ring.h | 64 slots of 32 B 10 s aggregates (≈ 10 min of buffer); the slot is the log record itself, the store only stamps seq + CRC | 80 s is shorter than a store restart with backoff; one record format end to end | Ruling 3; ring.h RING_MAGIC "PMR2" |
+| 5 | Per-sample records, pressure optional, ~350 KB/day | One 32 B record per 10 s aggregate (mean soil, spread, temp, RH, flags, read count). Pressure not logged. 276 KB/day, measured exactly with bench_plog -K [SYNTH] | The watering model needs trends, not 1 Hz points; the 16 B payload has no room for pressure | Record ruling 2026-10-24; Storage section |
+| 6 | Data "checked every 30 s in SQLite", made atomic | Append-only plog segments: CRC32 + sequence number per record, fdatasync once a minute, truncate at the first bad record on start, seqmark so lost sequence numbers show as SEQ_GAP. SQLite (plants.db) holds configuration only | The M2 text did not describe a crash-consistent log; this is mechanism D as built | Ruling 6; 210b08e |
+| 7 | A sampler restart loses nothing because the kfifo holds ~3 min | Finished aggregates in the ring are kept; the 10 s window in progress at the crash is lost | No kfifo after 1; the failure table must be honest | Failure table, plant-sampler row |
+| 8 | Board drivers i2c-bcm2835 and bcm2835_wdt | Raspberry Pi 5 (I2C and GPIO through RP1). Driver names not yet confirmed | Board decided 2026-10-24; we won't quote names we haven't seen in dmesg | Mechanism mapping, Diagram notes; to be filled in from the board |
+| 9 | Interface: dashboard and CLI | Dashboard on :8080 (LAN only, live over server-sent events), plantctl, and a status LED on GPIO17 with a ruled pattern table that is never dark when things are fine | The LED works with the network unplugged and without looking at a screen | Ruling 4; LED ruling 2026-10-24 |
+| 10 | Failure table: the UI shows "probe fault" or "flags storage fault"; the "driver" recovers a stuck bus | The dashboard says each fault in words and blanks the numbers it makes unusable ("Sensor problem: soil probe fault", "Storage problem"); an fdatasync EIO exits 2 so the supervisor restarts the store; the sampler reopens the bus every 10 s | Match the table to the code that exists | Failure table rows; ddccb74, 2026-11-09 |
+| 11 | Fixed ownership split between Quinn and Larry | Claim-on-start: nobody owns a subsystem until they commit a claim; both must explain everything | [TO FILL IN: Quinn + Larry, the reason we gave on 2026-10-24] | Ruling 5; Ownership map above, CLAUDE.md |
