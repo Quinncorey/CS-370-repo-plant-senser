@@ -22,13 +22,16 @@ Facts (as of 2026-11-10; update before submission):
 Facts: the rulings of 2026-10-24 (to_do.txt, "Where the M2 doc contradicts
 itself"; DESIGN.md changelog):
 1. Custom kernel module cut; only mechanisms D and E are claimed.
-   Why: [Quinn + Larry: the reason you gave on 2026-10-24]
+   Why: too complex for the time left; a custom module on a Pi 5 we hadn't
+   brought up yet was more risk than we could finish and test before M4.
 2. Data path follows the diagram: sampler -> ring -> store -> queue ->
    analyzer, so the analyzer only sees records already on disk.
 3. Ring records became 32 B 10 s aggregates, 64 slots (not 1024 x 16 B).
 4. Interface: dashboard + plantctl + LED (the M1 small screen became stretch).
 5. Ownership: claim-on-start instead of a fixed split.
-   Why: [Quinn + Larry]
+   Why: we didn't know each other's experience or availability well enough
+   to split the work up front, so each partner takes a subsystem when they
+   start working on it.
 6. Storage text rewritten to the plog as built (CRC32 + sequence numbers,
    fsync once a minute, truncate at the first bad record).
 Also: target board fixed as the Pi 5 (2026-10-24); the relay made optional.

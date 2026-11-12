@@ -29,7 +29,7 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/test_agg $(BUILD)/bin/test_ring_prod $(BUILD)/bin/test_synth \
              $(BUILD)/bin/test_pipeline $(BUILD)/bin/fake_child $(BUILD)/bin/test_supervisor \
              $(BUILD)/bin/fake_analyzer $(BUILD)/bin/test_plantctl $(BUILD)/bin/test_led_pattern \
-             $(BUILD)/bin/test_ui $(BUILD)/bin/test_http $(BUILD)/bin/plog_count
+             $(BUILD)/bin/test_ui $(BUILD)/bin/test_http $(BUILD)/bin/plog_count $(BUILD)/bin/test_logline
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
@@ -87,6 +87,10 @@ $(BUILD)/bin/test_agg: $(BUILD)/tests/test_agg.o $(BUILD)/sampler/agg.o $(DB_OBJ
 	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
 
 $(BUILD)/bin/test_pipeline: $(BUILD)/tests/test_pipeline.o $(PLOG_OBJS) $(DB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
+
+$(BUILD)/bin/test_logline: $(BUILD)/tests/test_logline.o $(DB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
 
@@ -208,6 +212,7 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_led_pattern
 	$(BUILD)/bin/test_ui $(BUILD)/bin/plant-ui $(BUILD)/bin/fake_analyzer ui/web
 	$(BUILD)/bin/test_http
+	$(BUILD)/bin/test_logline $(BUILD)/bin/plant-supervisor $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-ui data ui/web
 
 asan:
 	$(MAKE) BUILD=build/asan CC=clang SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" test
