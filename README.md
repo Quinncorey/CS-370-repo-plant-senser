@@ -5,12 +5,12 @@ temperature and humidity, and tells the owner when the pot will need water,
 and why, through a status LED, a home-network dashboard and `plantctl`.
 Why it exists: PROBLEM.md. How it works: DESIGN.md. Results: EVALUATION.md.
 
-## Status (2026-11-10): read this first
-- Done and tested on the lab machine (synthesized data): plant-store
-  (crash-safe log, mechanism D), plant-sampler (I2C, button, `-S` synthesized
-  mode), plant-supervisor (restarts plus hardware watchdog, mechanism E),
-  plant-ui (dashboard plus LED) and plantctl. `make test` and `make asan`
-  pass 23/23.
+## Status (2026-11-14): read this first
+- Done and tested on the lab machine (synthesized and replayed data):
+  plant-store (crash-safe log, mechanism D), plant-sampler (I2C, button, `-S`
+  synthesized mode, `-R` replay of a recording), plant-supervisor (restarts
+  plus hardware watchdog, mechanism E), plant-ui (dashboard plus LED) and
+  plantctl. `make test` and `make asan` pass 25/25.
 - **Not written yet: plant-analyzer** (the forecast). Until it exists, the
   dashboard and plantctl can only show data from `tests/fake_analyzer`, which
   labels everything FAKE.
@@ -49,11 +49,11 @@ On Raspberry Pi OS (64-bit):
 If the chip with lines 17 and 27 isn't `/dev/gpiochip0`, add `-G /dev/gpiochipN`
 to plant-sampler and `-g /dev/gpiochipN` to plant-ui everywhere below.
 
-## 3. Build and test  [lab: 2026-11-10]
+## 3. Build and test  [lab: 2026-11-14]
 From `plantmon/`:
 
     make             # all daemons into build/bin/
-    make test        # 23 tests, includes crashsim (200 kills) and timing tests (a few minutes)
+    make test        # 25 tests, includes crashsim (200 kills) and timing tests (a few minutes)
     make asan        # same tests under AddressSanitizer + UBSan (clang)
     make memcheck    # same under valgrind (about 4 minutes)
 
@@ -107,6 +107,37 @@ one client at a time, so give it its own: `$B/fake_analyzer fb.sock water_soon &
 then `$B/plantctl -s fb.sock`. Other fake states: ok, not_ready, water_now,
 overwatered, env, probe, storage (add `+synth` for the SYNTH label).
 
+## 5b. Try it with recorded data (replay)  [lab: 2026-11-14]
+`plant-sampler -R` plays back a recording instead of reading sensors: one CSV
+row per 10 s aggregate, `t_s,soil_pct,temp_c,rh_pct,watered` (full format in
+`plantmon/sampler/replay.h`). It needs no plants.db, since the rows are already
+percent of the pot's range. A bad file is refused at start with the line number.
+Every record is flagged REPLAY and every line it logs ends in `[REPLAY]`.
+
+This makes a made-up day of drying (watered at noon) and replays it, from the
+same `trial` directory and with the same `B` and `W` as step 5:
+
+    awk 'BEGIN { print "# t_s,soil_pct,temp_c,rh_pct,watered"
+                 for (i = 0; i < 8640; i++)       # one day, 10 s apart, watered at noon
+                     printf "%d,%.2f,21.50,45.00,%d\n", i * 10,
+                            i < 4320 ? 80 - i * 0.005 : 85 - (i - 4320) * 0.005, i == 4320 }' > rec.csv
+    $B/fake_analyzer fa.sock water_soon &
+    $B/plant-supervisor -W -r /trial-ring \
+      -c "plant-store $B/plant-store -d log -q /trial-q -r /trial-ring" \
+      -c "plant-sampler $B/plant-sampler -R rec.csv -x 1000 -r /trial-ring" \
+      -c "plant-ui $B/plant-ui -n -s fa.sock -l 127.0.0.1 -p 8080 -w $W"
+
+`-x` is the speed, 1 to 1000. The real ceiling is about 640x: the store drains
+the ring once a second, and the replay waits for room rather than drop records.
+This day took 131 s on the lab machine:
+`REPLAY_DONE rows=8640 span_s=86390 wall_ms=130640 speed=661x (asked 1000x)`.
+After REPLAY_DONE the sampler stays up and idle, so the supervisor doesn't restart
+it and play the file again. Stop and clean up as in step 5.
+
+Until plant-analyzer exists, the dashboard still shows the fake analyzer's FAKE
+state, not the replayed numbers. The store also logs `MQ_FULL ... (analyzer not
+reading)`, because nothing reads its queue. Both go away with the real analyzer.
+
 ## 6. Install on the Pi by hand  [Pi: not yet run]
 `make install` doesn't exist yet. From `plantmon/`, after steps 3 and 4:
 
@@ -141,7 +172,7 @@ A stop (`systemctl stop plantmon`) is clean and must not reset the board.
 | Path | What it is | Claimed by |
 |---|---|---|
 | plantmon/store/ | plant-store, the crash-safe log (mechanism D); plants.db access | Quinn |
-| plantmon/sampler/ | plant-sampler: I2C, button, 10 s aggregates, `-S` | Quinn |
+| plantmon/sampler/ | plant-sampler: I2C, button, 10 s aggregates, `-S` synthesized, `-R` replay | Quinn |
 | plantmon/supervisor/, plantmon/systemd/ | plant-supervisor + watchdog (mechanism E), the unit | Quinn |
 | plantmon/ui/ | plant-ui (dashboard, LED), plantctl, web page | Quinn |
 | plantmon/analyzer/ | plant-analyzer: the forecast (plan only, not written) | unclaimed |

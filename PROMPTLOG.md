@@ -1,5 +1,3 @@
-# this is my test to fallow thar star no matter how hopeless no matter how far
-
 ## 2026-10-24: Quinn's session: store mq doorbell (needs Larry's review)
 - plant-store now sends one 8 B pm_mq_summary after every successful plog_append.
 - Quinn's ruling: any mq_send failure, EAGAIN included, exits the store with 2 (supervisor
@@ -137,3 +135,32 @@
 - Verified: make, make test 23/23 and make asan 23/23 after the last code change.
 - Quinn made the commit (015afb1, pushed to quinn/m3-daemon-plans). Transcript to
   be copied to transcripts/quinn/M5/ (09b41b15) at the end of the session.
+
+## 2026-11-11 to 2026-11-14: Quinn's session: the intermittent test_ui failure was a real plant-ui race
+- The "one make test run failed and the next four passed" from the 2026-11-10 entry
+  turned out to be test_ui at :711, which waits up to 3 s for the dashboard to show
+  ANALYZER_SILENT. Before starting replay R2, I chose to chase it instead of
+  rerunning until it passed.
+- Measured first: a scratch script ran 8 copies of plant-ui -T 100 (silence after
+  1.5 s instead of 150 s) against fake_analyzer for 60 s and compared ANALYZER_SILENT
+  log lines with "analyzer_silent":true messages on the dashboard stream. 21 of 264
+  silences never reached the page (8 %).
+- Cause: on silence, plant-ui's subscriber thread (T2) set silent, woke the
+  dashboard thread (T4) and reconnected at once. The analyzer (the fake, and the real
+  one per proto.h) sends a SNAPSHOT on every accept, which cleared silent again. The
+  eventfd adds wakes together, so T4 built one message from the state it found,
+  already "recovered", and the page never showed the silence. The next one came
+  3.3 s later, past the test's 3 s timeout.
+- Fix, plant-ui only (~30 lines): T2 waits until T4 has actually sent a message with
+  silent set (an atomic flag T4 sets) before it reconnects, for at most 500 ms, and
+  logs a line if it gives up. No wait when the dashboard is off. The test was left
+  exactly as it was: the rules say never weaken a test to make it pass, and this
+  one had found a real bug.
+- After: the same script, 0 of 264 lost and the 500 ms limit never hit; test_ui
+  alone 10/10; make, make test and make asan green (24/24 at the time).
+- Open, for Larry (proto.h is his side): should a reconnect SNAPSHOT clear silence
+  at all? An analyzer whose model has hung but whose socket still accepts would look
+  "recovered" every 150 s. Written up in to_do.txt under FOR LARRY.
+- What I took from it: a test that fails 1 time in 5 was 8 % of real events going
+  missing, and counting them first is what made the fix checkable.
+- Commit: pending (Quinn commits).
