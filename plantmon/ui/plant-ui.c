@@ -102,6 +102,7 @@ struct ui {
 	uint64_t latest_ms;                /* mono ms the latest good push arrived */
 	int have;                          /* a good push has arrived since start */
 	int silent;                        /* ANALYZER_SILENT in effect */
+	atomic_int silent_shown;           /* T4 built a wake message with silent set */
 
 	struct led_out led;                /* T1 only, after main opens it */
 
@@ -119,23 +120,65 @@ struct ui {
 
 static atomic_uint log_label;  /* PS_F_SYNTH | PS_F_REPLAY of the latest push */
 
+/*
+ * One whole line per write(): a write of <= PIPE_BUF (4096) bytes to a pipe is
+ * atomic, so lines from daemons sharing one stderr (or from this daemon's own
+ * threads) never split into each other. A message too long for the buffer is
+ * cut and ends in "...[CUT]"; the labels and the '\n' always fit, so a cut line
+ * is still labeled.
+ */
+#define LOG_LINE_MAX 512
+_Static_assert(LOG_LINE_MAX <= 4096, "a log line must fit in PIPE_BUF");
+
+static void log_write(const char *p, size_t len)
+{
+	while (len > 0) {
+		ssize_t w = write(STDERR_FILENO, p, len);
+
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return;  /* stderr itself failed: nowhere left to report it */
+		}
+		p += w;
+		len -= (size_t)w;
+	}
+}
+
 static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void logmsg(const char *fmt, ...)
 {
+	static const char prefix[] = "plant-ui: ", cut[] = "...[CUT]";
 	unsigned label = atomic_load(&log_label);
+	const char *tag = (label & PS_F_SYNTH)
+		? ((label & PS_F_REPLAY) ? " [SYNTH] [REPLAY]" : " [SYNTH]")
+		: ((label & PS_F_REPLAY) ? " [REPLAY]" : "");
+	char line[LOG_LINE_MAX];
+	size_t taglen = strlen(tag);
+	size_t room = sizeof(line) - taglen - 1;  /* text ends before the tags + '\n' */
+	size_t len = sizeof(prefix) - 1;
+	int saved = errno, n;
 	va_list ap;
 
-	flockfile(stderr);  /* one whole line per call, even from several threads */
-	fputs("plant-ui: ", stderr);
+	memcpy(line, prefix, len);
 	va_start(ap, fmt);
-	vfprintf(stderr, fmt, ap);
+	n = vsnprintf(line + len, room - len, fmt, ap);
 	va_end(ap);
-	if (label & PS_F_SYNTH)
-		fputs(" [SYNTH]", stderr);
-	if (label & PS_F_REPLAY)
-		fputs(" [REPLAY]", stderr);
-	fputc('\n', stderr);
-	funlockfile(stderr);
+	if (n < 0) {
+		memcpy(line + len, "LOG_FORMAT_ERROR", 16);
+		n = 16;
+	}
+	if ((size_t)n >= room - len) {  /* didn't fit: keep what did, mark the cut */
+		len = room - 1;
+		memcpy(line + len - (sizeof(cut) - 1), cut, sizeof(cut) - 1);
+	} else {
+		len += (size_t)n;
+	}
+	memcpy(line + len, tag, taglen);
+	len += taglen;
+	line[len++] = '\n';
+	log_write(line, len);
+	errno = saved;  /* callers may still be looking at errno */
 }
 
 static void die_async(struct ui *u)
@@ -226,20 +269,44 @@ static uint64_t scaled_ms(const struct ui *u, uint64_t ms)
 	return v < 10 ? 10 : v;
 }
 
+#define SILENT_SHOW_MS 500
+
+/* T2, right after ANALYZER_SILENT: wait (up to SILENT_SHOW_MS) until T4 has built a
+ * dashboard message showing it. Otherwise a reconnect whose SNAPSHOT clears the
+ * silence at once can land in the same wake, and the page never sees the silence.
+ * No dashboard (no T4): nothing to wait for. */
+static void wait_silence_shown(struct ui *u)
+{
+	struct timespec step = { 0, 1000000L };   /* 1 ms */
+
+	if (u->http_fd < 0)
+		return;
+	for (int i = 0; i < SILENT_SHOW_MS; i++) {
+		if (atomic_load(&u->silent_shown) || atomic_load(&u->stop))
+			return;
+		nanosleep(&step, NULL);
+	}
+	logmsg("ANALYZER_SILENT not on the dashboard after %d ms; reconnecting anyway",
+	       SILENT_SHOW_MS);
+}
+
 /* Marks the analyzer silent once limit ms pass with no good push since last_ms.
- * 1 if it just became silent (logged here), else 0. */
+ * 1 if it just became silent (logged here, and on the dashboard), else 0. */
 static int check_silence(struct ui *u, uint64_t last_ms, uint64_t limit)
 {
 	uint64_t gap = mono_ms() - last_ms;
 	int became = 0;
 
 	pthread_mutex_lock(&u->lock);
-	if (!u->silent && gap >= limit)
+	if (!u->silent && gap >= limit) {
+		atomic_store(&u->silent_shown, 0);   /* before T4 can see silent set */
 		u->silent = became = 1;
+	}
 	pthread_mutex_unlock(&u->lock);
 	if (became) {
 		logmsg("ANALYZER_SILENT no push for %llu ms", (unsigned long long)gap);
 		ui_wake(u);
+		wait_silence_shown(u);
 	}
 	return became;
 }
@@ -669,6 +736,8 @@ static int sse_message(struct ui *u, char *out, size_t cap, int first)
 	int n;
 
 	ui_view(u, &v);
+	if (!first && v.silent)   /* the wake path only: not a new client's first snapshot */
+		atomic_store(&u->silent_shown, 1);
 	if (http_status_json(&v, json, sizeof(json)) < 0)
 		return -1;
 	if (first)

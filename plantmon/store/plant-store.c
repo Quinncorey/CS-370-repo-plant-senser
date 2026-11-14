@@ -10,8 +10,8 @@
  *   -C  test only: read the clock sync state ("0"/"1") from this file instead of adjtimex
  *   -S  synthesize aggregates instead of reading the shm ring (all flagged PS_F_SYNTH;
  *       one per APPEND_PERIOD_S, i.e. faster than the real 0.1 Hz)
- * Log lines say [SYNTH] while the data is synthesized: always with -S, else per the
- * newest ring record.
+ * Log lines say [SYNTH]/[REPLAY] while the data is synthesized/replayed: [SYNTH]
+ * always with -S, else per the newest ring record.
  *
  * Time: the store stamps the boot counter (<dir>/boot, bumped only when the
  * kernel boot_id changes) into every record, and ORs PS_F_TIME_UNSYNCED while
@@ -126,24 +126,77 @@ struct store {
 	atomic_uint_fast64_t progress;  /* appender loop count, read by T3 */
 };
 
-/* [SYNTH] on every line: set at startup by -S, else follows the newest record taken
- * from the ring (PS_F_SYNTH or not), so a sampler restarted without -S clears it.
+/* [SYNTH]/[REPLAY] on every line: set at startup by -S, else follows the newest
+ * record taken from the ring, so a sampler restarted without -S/-R clears it.
  * Lines before the first record carry no data and stay unlabeled. */
-static atomic_int log_synth;
+static atomic_uint log_label;  /* PS_F_SYNTH | PS_F_REPLAY */
+
+/* One place picks the text, for logmsg and journal's syslog. */
+static const char *label_tag(void)
+{
+	unsigned label = atomic_load(&log_label);
+
+	return (label & PS_F_SYNTH)
+		? ((label & PS_F_REPLAY) ? " [SYNTH] [REPLAY]" : " [SYNTH]")
+		: ((label & PS_F_REPLAY) ? " [REPLAY]" : "");
+}
+
+/*
+ * One whole line per write(): a write of <= PIPE_BUF (4096) bytes to a pipe is
+ * atomic, so lines from daemons sharing one stderr never split into each other.
+ * A message too long for the buffer is cut and ends in "...[CUT]"; the label
+ * and the '\n' always fit, so a cut line is still labeled.
+ */
+#define LOG_LINE_MAX 512
+_Static_assert(LOG_LINE_MAX <= 4096, "a log line must fit in PIPE_BUF");
+
+static void log_write(const char *p, size_t len)
+{
+	while (len > 0) {
+		ssize_t w = write(STDERR_FILENO, p, len);
+
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return;  /* stderr itself failed: nowhere left to report it */
+		}
+		p += w;
+		len -= (size_t)w;
+	}
+}
 
 static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 static void logmsg(const char *fmt, ...)
 {
+	static const char prefix[] = "plant-store: ", cut[] = "...[CUT]";
+	const char *tag = label_tag();
+	char line[LOG_LINE_MAX];
+	size_t taglen = strlen(tag);
+	size_t room = sizeof(line) - taglen - 1;  /* text ends before the tag + '\n' */
+	size_t len = sizeof(prefix) - 1;
+	int saved = errno, n;
 	va_list ap;
 
-	fputs("plant-store: ", stderr);
+	memcpy(line, prefix, len);
 	va_start(ap, fmt);
-	vfprintf(stderr, fmt, ap);
+	n = vsnprintf(line + len, room - len, fmt, ap);
 	va_end(ap);
-	if (atomic_load(&log_synth))
-		fputs(" [SYNTH]", stderr);
-	fputc('\n', stderr);
+	if (n < 0) {
+		memcpy(line + len, "LOG_FORMAT_ERROR", 16);
+		n = 16;
+	}
+	if ((size_t)n >= room - len) {  /* didn't fit: keep what did, mark the cut */
+		len = room - 1;
+		memcpy(line + len - (sizeof(cut) - 1), cut, sizeof(cut) - 1);
+	} else {
+		len += (size_t)n;
+	}
+	memcpy(line + len, tag, taglen);
+	len += taglen;
+	line[len++] = '\n';
+	log_write(line, len);
+	errno = saved;  /* callers may still be looking at errno */
 }
 
 static uint32_t mono_s(void)
@@ -375,9 +428,9 @@ static void journal(const struct store *st, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
-	(void)st;  /* label comes from log_synth now; st kept so call sites stay as they are */
+	(void)st;  /* label comes from log_label now; st kept so call sites stay as they are */
 	logmsg("%s", line);
-	syslog(LOG_ERR, "%s%s", line, atomic_load(&log_synth) ? " [SYNTH]" : "");
+	syslog(LOG_ERR, "%s%s", line, label_tag());
 }
 
 /* Errors the store rides out by holding records; anything else exits 2. */
@@ -612,7 +665,7 @@ static int pop_ring(struct store *st, struct plog_rec *buf)
 
 	while ((r = room(st)) > 0 && (n = ring_pop_batch(st->ring, buf, r)) > 0) {
 		/* label follows the newest record; flags sits at the same offset in every payload */
-		atomic_store(&log_synth, (buf[n - 1].agg.flags & PS_F_SYNTH) != 0);
+		atomic_store(&log_label, buf[n - 1].agg.flags & (PS_F_SYNTH | PS_F_REPLAY));
 		if (take(st, buf, n) != 0)
 			return -1;
 	}
@@ -918,7 +971,7 @@ int main(int argc, char **argv)
 			}
 			st.headroom = (unsigned)v;
 			break;
-		case 'S': st.synth = 1; atomic_store(&log_synth, 1); break;
+		case 'S': st.synth = 1; atomic_store(&log_label, PS_F_SYNTH); break;
 		default:
 			fprintf(stderr, "usage: %s [-d dir] [-q mq_name] [-r ring] [-B boot_id_path] [-C clock_file] [-i sync_s] [-b seg_bytes] [-m max_bytes] [-a max_days] [-H hold_recs] [-R headroom] [-S]\n",
 				argv[0]);

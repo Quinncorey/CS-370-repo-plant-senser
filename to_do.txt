@@ -76,7 +76,7 @@ Build, config, deploy  [L drafts, Q reviews]
 [ ] Mark each command "real" in CLAUDE.md once it exists.
 
 Calibration and data:
-[ ] Replay mode up to 1000x, labeled PS_F_REPLAY everywhere.
+[X] Replay mode up to 1000x, labeled PS_F_REPLAY everywhere.
 
 Integration:
 [ ] Full pipeline under the supervisor in -S mode on the lab machine.
@@ -118,6 +118,10 @@ Documents and process:
     - button/relay rows: match the scope decision
     - AI-use plan: expand it (what Claude is and isn't used for; how the no-network
       boundary stays visible in the tree; NTP is OS-level time sync, not product code)
+    Partly 2026-11-14 (Quinn's session): every known fix above is in DESIGN.md
+    (changelog rows 1-11, diagram notes, storage, ownership, AI-use), plus row 12 and
+    the Test duration row for replay as built (~640x ceiling). To tick: the analyzer
+    sections as built, once plant-analyzer exists.
 [ ] PROBLEM.md final; PROMPTLOG.md (6-10 episodes: one revised plan, one rejected diff,
     one hardware debugging loop, one partner review each); REFLECTION.md; transcripts.
 [ ] README that takes a TA from a clean Pi to the running system.
@@ -141,6 +145,35 @@ FOR LARRY: proto.h QUESTIONS  (moved from the UI section 2026-11-09; proto.h is 
     still accepts would look "recovered" every 150 s. Options: the snapshot's
     data_age_s / PM_RS_STALE carries the truth (UI shows the age), or the UI stays
     SILENT until a PERIODIC or EVENT push arrives.  (new)
+    Related, fixed 2026-11-11 (Quinn's session, plant-ui only): that instant SNAPSHOT
+    could fold silent -> recovered into one dashboard message, so the page never showed
+    the silence (21/264 lost in a parallel run; test_ui failed at :711 twice). T2 now
+    waits until T4 has sent the silence before reconnecting: 0/264 lost. The question
+    above (should a SNAPSHOT clear silence at all) is still open.
+
+
+FOR LARRY: REPLAY AND REVIEWS  (added 2026-11-14 by Quinn's session)
+--------------------------------------------------------------------
+[ ] Raise with Larry (analyzer): what mono_s should replayed records carry? Today
+    plant-sampler -R sets mono_s = CLOCK_MONOTONIC at start + the row's offset in the
+    recording, so at -x 100 the records run ahead of the real clock (10 s of
+    recording per 0.1 s). That keeps the analyzer's rates (soil change per second)
+    true to the recording; the push time would make them 100x too steep. Is
+    recording time what the analyzer wants, and does anything in it compare mono_s
+    to its own clock (data age, staleness)? Marked TODO(Larry) in replayer() in
+    plantmon/sampler/plant-sampler.c.
+[ ] For Larry, usable now: replay mode for testing the analyzer off-Pi.
+      plant-sampler -R recording.csv [-x 1..1000] -r <ring>
+    CSV format in plantmon/sampler/replay.h (t_s,soil_pct,temp_c,rh_pct,watered).
+    Every record has PS_F_REPLAY and every log line ends in [REPLAY]. The ~640x
+    speed limit comes from the store draining the ring once a second, and
+    REPLAY_DONE logs the speed actually reached. Tested end to end by
+    tests/test_replay.c.
+[ ] Larry reviews three PROMPTLOG.md episodes from Quinn's sessions (each partner
+    logs and reviews at least one across the boundary):
+      2026-10-24 store mq doorbell                        (PROMPTLOG.md:1)
+      2026-10-26 boot marker and SEQ_GAP after a power cut (PROMPTLOG.md:27)
+      2026-11-02..05 supervisor SIGKILL on silence, -T     (PROMPTLOG.md:88)
 
 
 BLOCKED ON THE PI  (gathered 2026-11-08; Larry has the board, which isn't working yet)

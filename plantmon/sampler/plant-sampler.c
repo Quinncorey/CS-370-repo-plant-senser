@@ -3,7 +3,8 @@
  * T1, T2, T3, -S, calibration (-c, SIGHUP) and ring setup are implemented.
  * Owner: Quinn (capture). Producer side of the shm ring.
  *
- * usage: plant-sampler [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring] [-S [-P secs]] [-v]
+ * usage: plant-sampler [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring] [-S [-P secs]]
+ *                      [-R replay.csv [-x speed]] [-v]
  *   -I  I2C bus (default /dev/i2c-1)
  *   -G  GPIO chip holding GPIO27 (Pi 5: gpiochip0 or gpiochip4 depending on the
  *       kernel; confirm with gpioinfo on the board)
@@ -17,7 +18,15 @@
  *       SIGHUP the curve keeps its startup span (T1 owns it; no lock for a test mode).
  *   -P  -S drying-cycle length in seconds (default 600): wet -> dry, then a
  *       synthetic watering + button event
- *   -v  print each 1 Hz reading (bring-up only)
+ *   -R  replay recorded 10 s aggregates from a CSV (format: replay.h) instead of
+ *       touching I2C/GPIO; not with -S. Every record PS_F_REPLAY, every log line
+ *       ends in [REPLAY]. No plants.db needed (rows are already %). The whole file
+ *       is checked at start (bad file: exit 1). A watered row also sends a button
+ *       event. After the last row: REPLAY_DONE, then idle (still beating) until
+ *       stopped, so the supervisor doesn't restart it and replay it all again.
+ *   -x  -R speed, 1..1000 (default 1). Never drops: a full ring makes it wait, so
+ *       the store's 1 Hz drain caps it near 640x; REPLAY_DONE logs the speed reached
+ *   -v  print each 1 Hz reading (bring-up only; no effect with -R)
  *
  * In:  ADS1115 (0x48) and BME280 (0x76) through ioctl(I2C_RDWR) on the stock i2c-dev
  *      driver; the GPIO27 button through the GPIO v2 chardev (line events). No kernel
@@ -91,6 +100,7 @@
 #include "heartbeat.h"
 #include "i2c.h"
 #include "plantdb.h"
+#include "replay.h"
 #include "ring_prod.h"
 #include "synth.h"
 
@@ -109,6 +119,7 @@
 #define SYNTH_SEED           1u
 
 static int log_synth;  /* -S: every line ends in [SYNTH] (set before the first line) */
+static int log_replay; /* -R: every line ends in [REPLAY] (same rule) */
 
 struct closed_win {
 	struct agg_window w;
@@ -127,6 +138,9 @@ struct sampler {
 	int synth;               /* -S: readings come from syn, not I2C/GPIO */
 	uint32_t synth_cycle;    /* -P */
 	struct synth syn;        /* T1 only; its span is fixed at startup */
+	const char *replay_path; /* -R: rows come from this CSV, not I2C/GPIO */
+	unsigned speed;          /* -x (1..REPLAY_SPEED_MAX) */
+	struct replay rp;        /* the replay thread only, after main opens it */
 	struct agg_window win;   /* the open window, filled by T1 */
 	struct closed_win done[DONE_MAX];
 	unsigned done_n;
@@ -152,19 +166,62 @@ struct sampler {
 	atomic_uint_fast64_t progress;  /* tick count, watched by T3 */
 };
 
+/*
+ * One whole line per write(): a write of <= PIPE_BUF (4096) bytes to a pipe is
+ * atomic, so lines from daemons sharing one stderr never split into each other.
+ * A message too long for the buffer is cut and ends in "...[CUT]"; the label
+ * and the '\n' always fit, so a cut line is still labeled.
+ */
+#define LOG_LINE_MAX 512
+_Static_assert(LOG_LINE_MAX <= 4096, "a log line must fit in PIPE_BUF");
+
+static void log_write(const char *p, size_t len)
+{
+	while (len > 0) {
+		ssize_t w = write(STDERR_FILENO, p, len);
+
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			return;  /* stderr itself failed: nowhere left to report it */
+		}
+		p += w;
+		len -= (size_t)w;
+	}
+}
+
 static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 static void logmsg(const char *fmt, ...)
 {
+	static const char prefix[] = "plant-sampler: ", cut[] = "...[CUT]";
+	const char *tag = log_synth ? " [SYNTH]" : log_replay ? " [REPLAY]" : "";
+	char line[LOG_LINE_MAX];
+	size_t taglen = strlen(tag);
+	size_t room = sizeof(line) - taglen - 1;  /* text ends before the tag + '\n' */
+	size_t len = sizeof(prefix) - 1;
+	int saved = errno, n;
 	va_list ap;
 
-	fputs("plant-sampler: ", stderr);
+	memcpy(line, prefix, len);
 	va_start(ap, fmt);
-	vfprintf(stderr, fmt, ap);
+	n = vsnprintf(line + len, room - len, fmt, ap);
 	va_end(ap);
-	if (log_synth)
-		fputs(" [SYNTH]", stderr);
-	fputc('\n', stderr);
+	if (n < 0) {
+		memcpy(line + len, "LOG_FORMAT_ERROR", 16);
+		n = 16;
+	}
+	if ((size_t)n >= room - len) {  /* didn't fit: keep what did, mark the cut */
+		len = room - 1;
+		memcpy(line + len - (sizeof(cut) - 1), cut, sizeof(cut) - 1);
+	} else {
+		len += (size_t)n;
+	}
+	memcpy(line + len, tag, taglen);
+	len += taglen;
+	line[len++] = '\n';
+	log_write(line, len);
+	errno = saved;  /* callers may still be looking at errno */
 }
 
 static void die_async(struct sampler *s)
@@ -558,6 +615,110 @@ static void soil_status(struct sampler *s, enum agg_soil v, int32_t mean)
 	s->soil_state = v;
 }
 
+#define REPLAY_SPEED_MAX  1000u
+#define REPLAY_STEP_NS    100000000L   /* 100 ms: how often a waiting replay checks stop */
+
+static uint64_t mono_ns(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+/* Free slots, read from the producer side (only the store frees them). Reads
+ * head/tail the way ring_push does; ring.h itself is unchanged. */
+static uint32_t ring_room(struct pm_ring *r)
+{
+	uint32_t head = atomic_load_explicit(&r->head, memory_order_relaxed);
+	uint32_t tail = atomic_load_explicit(&r->tail, memory_order_acquire);
+
+	return r->capacity - (head - tail);
+}
+
+/* Sleeps min(ns, 100 ms) and counts it as progress, so T3 keeps beating while
+ * the replay waits on purpose. Returns nonzero once stop is set. */
+static int replay_nap(struct sampler *s, uint64_t ns)
+{
+	struct timespec ts = { 0, ns < (uint64_t)REPLAY_STEP_NS ? (long)ns : REPLAY_STEP_NS };
+
+	nanosleep(&ts, NULL);
+	atomic_fetch_add(&s->progress, 1);
+	return atomic_load(&s->stop);
+}
+
+/* -R: T1 and T2 in one thread, so the ring keeps its single producer. Row i goes
+ * out (t_s - first t_s) / speed after the start, but never into a full ring: it
+ * waits for room (the store drains once a second, so ~640x is the real ceiling)
+ * and REPLAY_DONE reports the speed reached. soil_spread is 0 (a CSV has no spread).
+ * TODO(Larry): mono_s = start + recording offset, so at -x 100 records run ahead
+ * of CLOCK_MONOTONIC. Does the analyzer want that, or the real push time? */
+static void *replayer(void *arg)
+{
+	struct sampler *s = arg;
+	struct replay_row row;
+	struct plog_rec rec;
+	const char *why = "";
+	uint64_t t0 = mono_ns(), now, due, wall_ms;
+	uint32_t base_s = (uint32_t)(t0 / 1000000000u), first = 0, off = 0, rows = 0;
+	int rc, throttled = 0;
+
+	while ((rc = replay_next(&s->rp, &row, &why)) == 1) {
+		if (rows == 0)
+			first = row.t_s;
+		off = row.t_s - first;
+		due = t0 + (uint64_t)off * 1000000000u / s->speed;
+		while ((now = mono_ns()) < due)
+			if (replay_nap(s, due - now))
+				goto stopped;
+		while (ring_room(s->ring) < (row.watered ? 2u : 1u)) {
+			if (throttled++ == 0)
+				logmsg("REPLAY_THROTTLED ring full; going as fast as the store drains");
+			if (replay_nap(s, REPLAY_STEP_NS))
+				goto stopped;
+		}
+		if (row.watered) {  /* event first, as T2 does: eval #7 */
+			memset(&rec, 0, sizeof(rec));
+			rec.flags = PLOG_F_EVENT;
+			rec.ev.ts_ns = (uint64_t)(base_s + off) * 1000000000u;
+			rec.ev.kind = PM_EV_BUTTON;
+			rec.ev.flags = PS_F_REPLAY;
+			push_rec(s, &rec);
+		}
+		memset(&rec, 0, sizeof(rec));  /* flags 0 = pm_agg; crc/magic/seq/boot: the store's */
+		rec.agg.mono_s = base_s + off;
+		rec.agg.soil = row.soil;
+		rec.agg.temp = row.temp;
+		rec.agg.rh = row.rh;
+		rec.agg.n = row.have_soil ? WINDOW_TICKS : 0;
+		rec.agg.flags = PS_F_REPLAY | (row.have_soil ? 0 : PS_F_SOIL_INVALID) |
+				(row.have_bme ? 0 : PS_F_BME_INVALID);
+		push_rec(s, &rec);
+		rows++;
+		atomic_fetch_add(&s->progress, 1);
+		if (atomic_load(&s->stop))
+			goto stopped;
+	}
+	if (rc < 0) {
+		logmsg("REPLAY_FAILED line=%u rows_sent=%" PRIu32 ": %s", s->rp.line, rows, why);
+		die_async(s);
+		return NULL;
+	}
+	wall_ms = (mono_ns() - t0) / 1000000u;
+	if (off > 0 && wall_ms > 0)
+		logmsg("REPLAY_DONE rows=%" PRIu32 " span_s=%" PRIu32 " wall_ms=%" PRIu64
+		       " speed=%.0fx (asked %ux); idle until stopped",
+		       rows, off, wall_ms, off * 1000.0 / (double)wall_ms, s->speed);
+	else
+		logmsg("REPLAY_DONE rows=%" PRIu32 " span_s=%" PRIu32 "; idle until stopped", rows, off);
+	while (!replay_nap(s, REPLAY_STEP_NS))
+		;  /* stay up: exiting would get us restarted and replay it all again */
+	return NULL;
+stopped:
+	logmsg("REPLAY_STOPPED rows=%" PRIu32 " of %" PRIu32, rows, s->rp.rows);
+	return NULL;
+}
+
 /* T2: the ring's only producer. Takes what T1 queued, then works without the lock.
  * On stop it drains first, so a press just before SIGTERM still reaches the ring. */
 static void *aggregator(void *arg)
@@ -690,7 +851,7 @@ int main(int argc, char **argv)
 	char *end;
 	int opt, sig, rc, ret = 1, cond_ok = 0, t2_started = 0, t3_started = 0, hb;
 
-	while ((opt = getopt(argc, argv, "I:G:c:r:SP:v")) != -1) {
+	while ((opt = getopt(argc, argv, "I:G:c:r:SP:vR:x:")) != -1) {
 		switch (opt) {
 		case 'I':
 			s.i2c_dev = optarg;
@@ -717,15 +878,39 @@ int main(int argc, char **argv)
 			}
 			s.synth_cycle = (uint32_t)ul;
 			break;
+		case 'R':
+			s.replay_path = optarg;
+			log_replay = 1;
+			break;
+		case 'x':
+			errno = 0;
+			ul = strtoul(optarg, &end, 10);
+			if (errno || end == optarg || *end || *optarg == '-' ||
+			    ul < 1 || ul > REPLAY_SPEED_MAX) {
+				fprintf(stderr, "-x: want 1..%u, got %s\n", REPLAY_SPEED_MAX, optarg);
+				return 1;
+			}
+			s.speed = (unsigned)ul;
+			break;
 		case 'v':
 			s.verbose = 1;
 			break;
 		default:
 			fprintf(stderr, "usage: %s [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring]"
-				" [-S [-P secs]] [-v]\n", argv[0]);
+				" [-S [-P secs]] [-R replay.csv [-x speed]] [-v]\n", argv[0]);
 			return 1;
 		}
 	}
+	if (s.replay_path && s.synth) {
+		fprintf(stderr, "-R and -S can't be used together\n");
+		return 1;
+	}
+	if (s.speed && !s.replay_path) {
+		fprintf(stderr, "-x needs -R\n");
+		return 1;
+	}
+	if (!s.speed)
+		s.speed = 1;
 
 	/* Block signals before creating threads so only sigwait() sees them. */
 	sigemptyset(&set);
@@ -756,8 +941,25 @@ int main(int argc, char **argv)
 	pthread_condattr_destroy(&ca);
 	cond_ok = 1;
 
-	/* Calibration first: cheap, and a missing one should fail before any hardware. */
-	if (load_calibration(s.db_path, &s.soil_cal) == 0) {
+	/* Calibration first: cheap, and a missing one should fail before any hardware.
+	 * A replay has none: its rows are already %, and the file is checked instead. */
+	if (s.replay_path) {
+		const char *why = "";
+		unsigned bad = 0;
+
+		errno = 0;  /* so "no rows" doesn't print a stale errno */
+		if (replay_open(&s.rp, s.replay_path, &why, &bad) != 0) {
+			if (bad)
+				logmsg("REPLAY_BAD_FILE %s line %u: %s", s.replay_path, bad, why);
+			else if (errno)
+				logmsg("REPLAY_BAD_FILE %s: %s: %s", s.replay_path, why, strerror(errno));
+			else
+				logmsg("REPLAY_BAD_FILE %s: %s", s.replay_path, why);
+			goto out;
+		}
+		logmsg("REPLAY %s rows=%" PRIu32 " speed=%ux: recorded data, not measured",
+		       s.replay_path, s.rp.rows, s.speed);
+	} else if (load_calibration(s.db_path, &s.soil_cal) == 0) {
 		s.calibrated = 1;
 		log_cal("CALIBRATION", &s.soil_cal);
 	} else if (!s.verbose || s.synth) {  /* -S's curve lives inside the span */
@@ -766,7 +968,7 @@ int main(int argc, char **argv)
 	} else {
 		logmsg("CALIBRATION_MISSING bring-up only, ring disabled");
 	}
-	if (s.calibrated) {
+	if (s.calibrated || s.replay_path) {
 		if (!(s.ring = ring_prod_open(s.ring_name, &how))) {
 			logmsg("ring %s: %s", s.ring_name, strerror(errno));
 			goto out;
@@ -778,7 +980,7 @@ int main(int argc, char **argv)
 	if (s.synth) {  /* no I2C, no GPIO: T1 reads from syn */
 		synth_init(&s.syn, SYNTH_SEED, s.synth_cycle, s.soil_cal.raw_dry, s.soil_cal.raw_wet);
 		logmsg("SYNTH: readings are generated, not measured (cycle=%us)", s.synth_cycle);
-	} else {
+	} else if (!s.replay_path) {  /* a replay touches no hardware */
 		if ((rc = i2c_open(s.i2c_dev)) < 0) {
 			logmsg("open %s: %s", s.i2c_dev, strerror(-rc));
 			goto out;
@@ -791,23 +993,26 @@ int main(int argc, char **argv)
 			s.btn = rc;
 	}
 
-	if ((s.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC)) < 0) {
-		logmsg("timerfd_create: %s", strerror(errno));
-		goto out;
-	}
-	/* Absolute schedule: ticks stay on one phase and missed ones are counted. */
-	clock_gettime(CLOCK_MONOTONIC, &its.it_value);
-	its.it_value.tv_sec += 1;
-	if (timerfd_settime(s.tfd, TFD_TIMER_ABSTIME, &its, NULL) < 0) {
-		logmsg("timerfd_settime: %s", strerror(errno));
-		goto out;
+	if (!s.replay_path) {  /* the replay thread paces itself */
+		if ((s.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC)) < 0) {
+			logmsg("timerfd_create: %s", strerror(errno));
+			goto out;
+		}
+		/* Absolute schedule: ticks stay on one phase and missed ones are counted. */
+		clock_gettime(CLOCK_MONOTONIC, &its.it_value);
+		its.it_value.tv_sec += 1;
+		if (timerfd_settime(s.tfd, TFD_TIMER_ABSTIME, &its, NULL) < 0) {
+			logmsg("timerfd_settime: %s", strerror(errno));
+			goto out;
+		}
 	}
 
-	if ((rc = pthread_create(&t1, NULL, reader, &s)) != 0) {
-		logmsg("pthread_create reader: %s", strerror(rc));
+	/* -R: t1 is the replay thread, which is also the ring's only producer. */
+	if ((rc = pthread_create(&t1, NULL, s.replay_path ? replayer : reader, &s)) != 0) {
+		logmsg("pthread_create %s: %s", s.replay_path ? "replayer" : "reader", strerror(rc));
 		goto out;
 	}
-	if (s.ring) {  /* bring-up runs have no T2 */
+	if (s.ring && !s.replay_path) {  /* bring-up and replay runs have no T2 */
 		if ((rc = pthread_create(&t2, NULL, aggregator, &s)) != 0) {
 			logmsg("pthread_create aggregator: %s", strerror(rc));
 			die_async(&s);  /* T1 is running: stop it the normal way, exit 2 */
@@ -821,8 +1026,9 @@ int main(int argc, char **argv)
 	} else {
 		t3_started = 1;
 	}
-	logmsg("started i2c=%s gpiochip=%s button=%s", s.synth ? "synth" : s.i2c_dev,
-	       s.synth ? "none" : s.gpiochip, s.btn >= 0 ? "ok" : "unavailable");
+	logmsg("started i2c=%s gpiochip=%s button=%s",
+	       s.synth ? "synth" : s.replay_path ? "replay" : s.i2c_dev,
+	       s.synth || s.replay_path ? "none" : s.gpiochip, s.btn >= 0 ? "ok" : "unavailable");
 	for (;;) {
 		if ((rc = sigwait(&set, &sig)) != 0) {
 			logmsg("sigwait: %s; shutting down", strerror(rc));
@@ -830,7 +1036,10 @@ int main(int argc, char **argv)
 		}
 		if (sig != SIGHUP)
 			break;
-		reload_calibration(&s);
+		if (s.replay_path)
+			logmsg("SIGHUP ignored: replay has no calibration");
+		else
+			reload_calibration(&s);
 	}
 	/* T1 first (nothing new gets queued), then T2 drains what's left and exits. */
 	atomic_store(&s.stop, 1);
@@ -853,6 +1062,8 @@ out:
 		logmsg("close %s: %s", s.i2c_dev, strerror(-rc));
 	close_fd(&s.btn, "gpio line");
 	close_fd(&s.tfd, "timerfd");
+	if (replay_close(&s.rp) != 0)  /* no-op unless -R opened it */
+		logmsg("close %s: %s", s.replay_path, strerror(errno));
 	if (cond_ok)
 		pthread_cond_destroy(&s.wake);
 	if (hb_close() != 0)
