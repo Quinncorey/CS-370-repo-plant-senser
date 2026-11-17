@@ -130,13 +130,14 @@ same `trial` directory and with the same `B` and `W` as step 5:
 `-x` is the speed, 1 to 1000. The real ceiling is about 640x: the store drains
 the ring once a second, and the replay waits for room rather than drop records.
 This day took 131 s on the lab machine:
-`REPLAY_DONE rows=8640 span_s=86390 wall_ms=130640 speed=661x (asked 1000x)`.
+`REPLAY_DONE rows=8640 span_s=86390 wall_ms=130640 speed=661x (asked 1000x) [REPLAY]`.
+The speed reached varies by run (661-688x seen on the lab machine).
 After REPLAY_DONE the sampler stays up and idle, so the supervisor doesn't restart
 it and play the file again. Stop and clean up as in step 5.
 
 Until plant-analyzer exists, the dashboard still shows the fake analyzer's FAKE
-state, not the replayed numbers. The store also logs `MQ_FULL ... (analyzer not
-reading)`, because nothing reads its queue. Both go away with the real analyzer.
+state, not the replayed numbers. The store also logs `MQ_FULL ... [REPLAY]` lines
+(the analyzer isn't reading), because nothing reads its queue. Both go away with the real analyzer.
 
 ## 6. Install on the Pi by hand  [Pi: not yet run]
 `make install` doesn't exist yet. From `plantmon/`, after steps 3 and 4:
