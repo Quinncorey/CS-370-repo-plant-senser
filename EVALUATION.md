@@ -1,6 +1,7 @@
 # plant-senser: evaluation
 
 Drafted 2026-11-09 in Quinn's session; Larry to review.
+Updated 2026-11-16 (Quinn's session): Test duration row, replay as built.
 
 Status: nothing in this file has been measured on the Raspberry Pi yet. The board isn't
 working (Larry has it), so the 48 h soak and every on-board evaluation are still to run.
@@ -41,7 +42,7 @@ means the evaluation has not run; it is filled in after the soak.
 |---|---|---|---|---|
 | Soil probe (capacitive, not volumetric) | "Percent of this pot's calibrated range" only; no comparison between pots | #10 (repeatability, 5 dips each); #6 (probe fault) | Pending | The two-point dry/wet calibration hasn't been done, so no percent reading exists yet from the real probe. Drift with soil temperature isn't measured or corrected |
 | Plant thresholds (hand-built, coarse) | Reminders are "within the species' recommended band", not optimal for plant health | Not testable by a measurement; the 10-row species_seed.sql is the evidence | Table exists (10 species; ~15 were planned) | Whether the bands suit a real plant. Only a long run with a real user (The Reach, optional) would show it |
-| Test duration (days per drying cycle) | One accelerated real cycle (small pot, fan) plus replay up to 1000×, every replayed result labeled | Forecast accuracy, predicted vs actual | Pending: the analyzer, the recorded cycle and replay mode don't exist yet | A fan-dried small pot dries faster than a houseplant pot, so forecasts may not carry over to 5-10 day cycles |
+| Test duration (days per drying cycle) | One accelerated real cycle (small pot, fan) plus replay up to 1000×, every replayed result labeled | Forecast accuracy, predicted vs actual | Replay built 2026-11-14 [REPLAY]: `plant-sampler -R <csv> -x 1..1000`. The speed is set by free ring slots, so the ceiling is about 640× (688× measured on damascus at `-x 1000`). No record is dropped, and `REPLAY_DONE` logs the speed reached. `tests/test_replay.c` (in `make test`) covers the CSV parser, the refused inputs, and a 200-row pipeline run at `-x 1000`. Pending: the analyzer and the recorded real cycle | A fan-dried small pot dries faster than a houseplant pot, so forecasts may not carry over to 5-10 day cycles. Only test data has been replayed so far, never a real recording. The time stamps replayed records carry (`mono_s`) are still an open question for Larry |
 | Timekeeping (no RTC) | Records carry monotonic time + boot counter; wall time comes from CLOCK_SYNCED markers; records ordered by sequence number | #3 (power cuts reboot without network time); test_store_clock [SYNTH] | Off-Pi: test_store_clock passes | A boot with no network: we haven't shown how long records stay without wall time, or how the report presents them |
 | Temperature accuracy (Pi heat) | BME280 on a 20 cm cable; offset measured against a reference thermometer | #10 (± 1 °C at 3 temperatures) | Pending | Until the offset is measured, every temperature we report is uncorrected and may read 1-3 °C high |
 | Power (no UPS) | Up to 60 s of loss per outage, never a corrupt log (mechanism D) | #3 (20 random power pulls) | Off-Pi: crashsim covers process kills only | Real page-cache loss and microSD behavior on a power cut |
