@@ -89,6 +89,15 @@ Integration:
     expected MQ_FULL lines: nothing reads the queue), ring + queue cleaned up.
     Seen: lines from different daemons can interleave on the shared stderr (one
     sampler line was split by a supervisor BEAT0 line). Still missing: the analyzer.
+    Partly 2026-11-19 [FAKE + SYNTH] (Quinn's session, HEAD a0fa0f3): 10 min, then 1 h
+    on the lab machine, same daemons plus tests/fake_analyzer beside the supervisor
+    (push every 120 s, all +synth) and one live SSE client. 1 h: EXIT clean / exit 0,
+    0 RESTART, 360 aggs in 3600 s (360 expected) + BOOT + 6 synth presses = 367 recs,
+    0 gaps / 0 corrupt (plog_count), fds flat t=300..3600 (sup 7, store 8, sampler 5,
+    ui 8), RSS +8 KB max, /status.json 200 60/60, 31 SSE pushes, 0 ANALYZER_SILENT,
+    every data line [SYNTH]/[FAKE], 59 expected MQ_FULL. 366/367 recs SYNTH: the
+    unlabeled one is the store's real BOOT event. Log grew 11744 B/h (see KB/day, M5).
+    Still missing: the real analyzer.
 [ ] make soakcheck (1 h).
     The 2026-11-07 hand run above is the template; the script gets rewritten when the
     Makefile target is written (plumbing, on hold).
@@ -98,10 +107,16 @@ Integration:
 M5 (Week 15): FINAL SUBMISSION
 -------------------------------
 Soak and evaluation:
-[ ] Measure KB/day against the 276 KB/day estimate (make bench / plog size).  (changed)
+[x] Measure KB/day against the 276 KB/day estimate (make bench / plog size).  (changed)
     SYNTH, off-Pi 2026-11-08: `build/bin/bench_plog -K` writes 8640 records (one day at
     0.1 Hz, synced every 6) -> 276480 B in 1 segment = 276.5 KB/day, +0.00%: the plog
     adds no per-segment overhead. To tick: plog size after a day of the real soak.
+    Ticked 2026-11-19 (Quinn's say-so) on SYNTH data, off-Pi: the 1 h FAKE + SYNTH
+    pipeline run (Integration) grew the log 11744 B = 367 recs x 32 B in 3600 s
+    (~282 KB/day as run): aggregates 360 x 32 B/h = 276.5 KB/day, +0.00%; the rest is
+    BOOT + 6 synth button presses/h (a real owner presses ~1/day). Record size doesn't
+    depend on the data source;
+    still worth re-reading the plog size after a day of the real soak on the Pi.
 [ ] Label every replayed or synthesized result in logs, reports, and the demo.
 [ ] EVALUATION.md with a limitations section closing the loop on the constraints table
     (soil probe, plant thresholds, test duration, no RTC, Pi heat, no UPS, watering

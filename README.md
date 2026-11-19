@@ -5,12 +5,15 @@ temperature and humidity, and tells the owner when the pot will need water,
 and why, through a status LED, a home-network dashboard and `plantctl`.
 Why it exists: PROBLEM.md. How it works: DESIGN.md. Results: EVALUATION.md.
 
-## Status (2026-11-14): read this first
+## Status (2026-11-19): read this first
 - Done and tested on the lab machine (synthesized and replayed data):
   plant-store (crash-safe log, mechanism D), plant-sampler (I2C, button, `-S`
   synthesized mode, `-R` replay of a recording), plant-supervisor (restarts
   plus hardware watchdog, mechanism E), plant-ui (dashboard plus LED) and
-  plantctl. `make test` and `make asan` pass 25/25.
+  plantctl. `make test` and `make asan` pass 26/26.
+- Full pipeline under the real supervisor, with `tests/fake_analyzer` standing
+  in for the analyzer, ran 1 hour clean on the lab machine (2026-11-19,
+  **FAKE + SYNTH data**): see 5c.
 - **Not written yet: plant-analyzer** (the forecast). Until it exists, the
   dashboard and plantctl can only show data from `tests/fake_analyzer`, which
   labels everything FAKE.
@@ -53,7 +56,7 @@ to plant-sampler and `-g /dev/gpiochipN` to plant-ui everywhere below.
 From `plantmon/`:
 
     make             # all daemons into build/bin/
-    make test        # 25 tests, includes crashsim (200 kills) and timing tests (a few minutes)
+    make test        # 26 tests, includes crashsim (200 kills) and timing tests (a few minutes)
     make asan        # same tests under AddressSanitizer + UBSan (clang)
     make memcheck    # same under valgrind (about 4 minutes)
 
@@ -138,6 +141,31 @@ it and play the file again. Stop and clean up as in step 5.
 Until plant-analyzer exists, the dashboard still shows the fake analyzer's FAKE
 state, not the replayed numbers. The store also logs `MQ_FULL ... [REPLAY]` lines
 (the analyzer isn't reading), because nothing reads its queue. Both go away with the real analyzer.
+
+## 5c. Full-pipeline check (FAKE analyzer)  [lab: 2026-11-19]
+The step 5 setup, run for an hour and watched: proves the daemons survive
+together, not that the forecast works (plant-analyzer isn't written).
+All data is FAKE (analyzer) and SYNTH (sampler).
+
+    $B/fake_analyzer fa.sock water_soon+synth sleep:120000 ok+synth sleep:120000 ... &
+    (start the supervisor exactly as in step 5)
+    curl -sN http://127.0.0.1:8080/events > sse.log &      # one live dashboard client
+
+The fake must push at least every 150 s, or plant-ui reports the analyzer
+silent. Once a minute, note each daemon's fd count (`ls /proc/<pid>/fd | wc -l`)
+and VmRSS, and fetch /status.json. Use the supervisor's pid from `$!`, since
+`pgrep -x` can't match a 16-character name. After stopping, count the log with
+`$B/plog_count log`.
+
+Result, 1 h on the lab machine (HEAD a0fa0f3):
+- supervisor `EXIT clean`, exit 0, 0 RESTART
+- 360 aggregates in 3600 s (360 expected), 0 gaps, 0 corrupt segments
+- fds flat from t=300 to 3600 (supervisor 7, store 8, sampler 5, ui 8),
+  RSS growth at most 8 KB
+- /status.json 60/60, 31 pushes over SSE, never ANALYZER_SILENT
+- every data line [SYNTH] or [FAKE]; 59 MQ_FULL lines (expected: nothing
+  reads the queue yet)
+The one unlabeled record is the store's BOOT event: the store really started.
 
 ## 6. Install on the Pi by hand  [Pi: not yet run]
 `make install` doesn't exist yet. From `plantmon/`, after steps 3 and 4:
