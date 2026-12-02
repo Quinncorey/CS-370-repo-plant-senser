@@ -57,7 +57,8 @@ Per-partner files (Quinn AND Larry, each):
       drove the fix, or Quinn joins a session at the Pi.
     Larry: no PROMPTLOG yet. His sensor-debug transcript is the obvious hardware episode.
     Decide: one shared file with a section per partner, or two files.
-[ ] REFLECTION.md, one page each (today one shared file with a Larry stub).
+[ ] REFLECTION, one page each: REFLECTION-quinn.md (with the shared facts as notes)
+    and REFLECTION-larry.md (stub). Split 2026-12-02. Each partner writes their own.
 [ ] .jsonl transcripts copied out: Quinn M5 (latest sessions incl. this one), Larry
     analyzer + Pi sessions.
 
@@ -70,7 +71,7 @@ Larry (needs doing by Larry; Quinn can't on the board):
 Quinn, doable now off-Pi:
 [ ] EVALUATION.md: idle vs loaded run [SYNTH], fault-injection excerpts, comparisons.
 [ ] PROMPTLOG audit against the four required episode types.
-[ ] Split REFLECTION.md into a Quinn part and a Larry part.
+[x] Split REFLECTION.md into a Quinn part and a Larry part. (2026-12-02: two files)
 [ ] Review one of Larry's episodes (analyzer or sensor bring-up) once it exists.
 [ ] Once the analyzer exists: uncomment it in systemd/plantmon.service.
 

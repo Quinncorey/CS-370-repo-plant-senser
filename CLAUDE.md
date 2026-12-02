@@ -61,13 +61,16 @@ they start it. To take one: add it under your name below, commit
 - capture: plantmon/sampler/
 - supervision (mechanism E): plantmon/supervisor/, plantmon/systemd/
 - interface: plantmon/ui/ (plant-ui.c incl. LED, plantctl.c, web/*)
-**Larry Ornelas**: (no claims yet)
+- shared code and contracts: plantmon/include/ring.h, plantmon/include/heartbeat.[ch],
+  plantmon/include/plantmon_uapi.h, plantmon/include/proto.h
+- tests and evidence: plantmon/tests/, plantmon/eval/
 
-**Unclaimed subsystems**
-- ring: plantmon/include/ring.h
-- analysis: plantmon/analyzer/, plantmon/include/proto.h
-- plumbing: plantmon/include/heartbeat.[ch], plantmon/include/plantmon_uapi.h,
-  plantmon/config/plantmon.conf, plantmon/Makefile, plantmon/scripts/install.sh
+**Larry Ornelas**: (no claims yet)
+- analysis: plantmon/analyzer/
+- plumbing: plantmon/config/plantmon.conf, plantmon/Makefile,
+  plantmon/scripts/install.sh
+
+
 **Cross-boundary contracts.** Changing any of these needs the other partner's
 review in the same PR: plantmon_uapi.h, ring.h, proto.h, schema.sql.
  

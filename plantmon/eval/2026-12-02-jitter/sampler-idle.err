@@ -1,0 +1,6 @@
+plant-sampler: heartbeat disabled (no PLANTMON_HB_FD) [SYNTH]
+plant-sampler: CALIBRATION plant=My pot species=pothos channel=0 raw_dry=20000 raw_wet=10000 [SYNTH]
+plant-sampler: RING /ev1-ring created [SYNTH]
+plant-sampler: SYNTH: readings are generated, not measured (cycle=600s) [SYNTH]
+plant-sampler: started i2c=synth gpiochip=none button=unavailable [SYNTH]
+plant-sampler: exit 0 [SYNTH]

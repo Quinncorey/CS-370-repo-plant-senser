@@ -1,0 +1,8 @@
+idle start 16:15:09 load: 3.20 0.98 0.56
+sampler-idle exit=0
+store-idle exit=0
+loaded start 16:25:14 hogs=24 load: 2.78 0.98 0.60
+sampler-loaded exit=0
+store-loaded exit=0
+loaded end load: 24.85 21.37 11.97
+done 16:35:14
