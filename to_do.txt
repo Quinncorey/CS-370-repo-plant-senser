@@ -1,12 +1,79 @@
 plant-senser: project to-do list, sorted by milestone
-(updated 2026-11-08: done items cleared, board-blocked items gathered in BLOCKED ON THE PI;
-previous 2026-11-05, 2026-10-28)
+(updated 2026-12-02: TPD3 FINAL SUBMISSION checklist added at the top;
+previous 2026-11-08, 2026-11-05, 2026-10-28)
 =====================================================================================
 Tags: [Q] Quinn  [L] Larry  [Both] shared  [?] unclaimed in the design doc
       [ ] open  [x] done  (changed) = changed to match the M2 doc  (new) = added from the M2 doc
 Handout weeks: M3 = Week 10, M4 = Week 14, M5 = Week 15, M6 = demo day, Weeks 15-16.
 Build + test + asan must pass before anything is "done". Copy out .jsonl transcripts at
 every milestone M1-M5.
+
+TPD3: FINAL SUBMISSION CHECKLIST  (added 2026-12-02, from the TPD3 handout)
+---------------------------------------------------------------------------
+Status as of 2026-12-02: off-Pi work is green (26/26 test + asan, 2026-11-19).
+THE BOARD WORKS (2026-12-02, Larry, per Quinn): Larry has the Pi 5 up with both
+sensors (transcripts/larry/M3/sensor-debug-transcript.jsonl, pushed today). On-Pi
+work is unblocked. The on-board evidence (i2cdetect, dmesg, driver names) isn't in
+the repo yet. Still missing: plant-analyzer, our daemons run on the Pi, the 48 h soak.
+Due date: ________ (fill in). Larry's analyzer handoff deadline: 2026-12-09.
+Critical path: analyzer + sensors on the Pi -> 48 h soak -> EVALUATION.md numbers.
+
+Group files:
+[ ] Repo: source + .git, 40+ worthwhile commits across both partners, NO squash.
+    2026-12-02: 95 commits on origin/main (Quinn 87, Larry 8). Larry's 8 are transcripts,
+    memos and merges only; his analyzer / Pi work needs to land as his own commits.
+    Pull origin/main first (Larry's e57d5f7 is not on this branch).
+[x] CLAUDE.md.
+[ ] README.md: clean Pi -> running system (set up the Pi, attach sensors, build, run).
+    Sections 1, 2, 6, 7 still say [Pi: not yet run]; fill them from Larry's bring-up
+    (wiring photo/table, Pi 5 OS + i2c enable, real driver names from dmesg).
+[ ] PROBLEM.md: final pass (last edited 2026-11-10).
+[ ] DESIGN.md: final pass; analyzer sections as built (see M5 Documents below).
+[ ] EVALUATION.md, 3-4 pages (today ~1,300 words, mostly "Not yet run"). Needs:
+    [ ] Latency/timing distributions, idle AND loaded CPU (e.g. stress-ng on all cores):
+        sampler tick interval (#1 jitter), button -> dashboard (#7). Off-Pi run can
+        start now [SYNTH], labeled; the real numbers come from the Pi.
+    [ ] CPU and RSS per process: idle, and throughout the 48 h soak (pidstat -u -r 10 s).
+        Have: 1 h off-Pi [SYNTH] 2026-11-10 (#9), no analyzer.
+    [ ] One domain-specific metric: forecast accuracy (predicted vs actual time to
+        threshold). Needs the analyzer + one real drying cycle. Fallback: replay error.
+    [ ] Fault-injection results WITH log excerpts: kill -9 / SIGSTOP per daemon (#4),
+        watchdog (#5), sensor unplug (#6), power cut / crashsim (#3). Excerpts from
+        crashsim, test_supervisor, test_sampler can be pulled now [SYNTH]/[FAKE].
+    [ ] Mechanism comparisons: D (plog vs SQLite/plain write, fsync cost) and E
+        (supervisor + hw watchdog vs systemd Restart= alone); polling vs interrupt for
+        the ADS1115 (ALERT/RDY not wired) and GPIO edge events vs polling the button.
+    [ ] Evaluation limitations (section exists; update after the soak).
+[ ] Proof of the 48 h soak: raw timestamped logs covering 48 h (or a timelapse).
+    Run on the Pi, real sensors, one injected fault. Leave margin to run it twice:
+    start no later than ~5 days before the due date.
+
+Per-partner files (Quinn AND Larry, each):
+[ ] PROMPTLOG.md, 6-10 annotated episodes, including:
+    one review of the partner's work / one rejected or modified diff / one debugging
+    session using hardware feedback / one revised plan.
+    Quinn: 7 episodes. Audit them against the four types. Quinn has had no board, so
+      the hardware episode must be one where Larry's real output (dmesg, i2cdetect)
+      drove the fix, or Quinn joins a session at the Pi.
+    Larry: no PROMPTLOG yet. His sensor-debug transcript is the obvious hardware episode.
+    Decide: one shared file with a section per partner, or two files.
+[ ] REFLECTION.md, one page each (today one shared file with a Larry stub).
+[ ] .jsonl transcripts copied out: Quinn M5 (latest sessions incl. this one), Larry
+    analyzer + Pi sessions.
+
+Larry (needs doing by Larry; Quinn can't on the board):
+[ ] Claim analysis in CLAUDE.md, build plant-analyzer (handoff-for-larry.md A1-A6).
+[ ] ON-PI CHECKLIST (below), hardware bring-up evidence into the repo.
+[ ] Start the 48 h soak; send raw logs.
+[ ] Review one of Quinn's PROMPTLOG episodes (FOR LARRY: REPLAY AND REVIEWS below).
+
+Quinn, doable now off-Pi:
+[ ] EVALUATION.md: idle vs loaded run [SYNTH], fault-injection excerpts, comparisons.
+[ ] PROMPTLOG audit against the four required episode types.
+[ ] Split REFLECTION.md into a Quinn part and a Larry part.
+[ ] Review one of Larry's episodes (analyzer or sensor bring-up) once it exists.
+[ ] Once the analyzer exists: uncomment it in systemd/plantmon.service.
+
 
 M4 (Week 14): FEATURE FREEZE, 48 h SOAK BEGINS
 (the build must run for an hour first: `make soakcheck`)
@@ -31,35 +98,6 @@ Analyzer: plant-analyzer  [L]
     error bound; the state follows the curve; kill -9 + SIGHUP keep the forecast.
 [ ] Decide how to measure forecast accuracy (predicted vs actual).
 
-Supervisor: plant-supervisor  [Q]   (mechanism E)  (claimed 2026-11-02, Larry agreed)
-    Decided 2026-11-02 (Quinn; Larry reviews): children come from repeated
-    -c 'name path args...' flags (space-split, no quoting; no plantmon.conf parsing).
-    Heartbeat silence -> SIGKILL at once (no TERM grace), so SIGSTOP recovery lands
-    at ~5 s and meets eval #4's 6 s. SIGTERM only on clean shutdown.
-    Status 2026-11-05: chunks A-I written, green on build/test/asan. A-F + -T are
-    committed (b2db907, 7ede282, 11f520f); test_supervisor.c, test_pipeline phase 2 and
-    their Makefile lines are uncommitted. All off-Pi; the watchdog is untested on the board.
-
-UI: plant-ui + plantctl  [Q]   (claimed 2026-11-05)  (changed)
-    Plan (2026-11-05, Quinn): written in C; the dashboard updates over SSE (eval #7);
-    tested against tests/fake_analyzer.c (FAKE data) until the analyzer exists.
-    Steps: 0 claim, 1 fake analyzer, 2 plantctl, 3 plant-ui core with no network
-    (skeleton + LED + subscriber + test_ui) -- all done off-Pi, 0-2 + the skeleton in
-    e302969, the rest of 3 in bc29cee. Step 4 dashboard (HTTP/SSE + page) in 675481e.
-    Step 5: full make memcheck green 2026-11-05 (exit 0, 23/23, 233 s). Step 6: this
-    list + the on-Pi checklist below. The UI is code-complete off-Pi; what's left is
-    on the Pi or in a real browser.
-[X] Show "probe fault" and storage-fault states honestly.  (new)
-    Partly 2026-11-05: plantctl prints both as words and hides the numbers they make
-    unusable (tested); the LED blinks FAST for either, whatever the state says
-    (test_led_pattern, test_ui); the page says each in words and blanks the numbers
-    (app.js, checked through a fake DOM with real JSON). A storage fault is headed
-    "Storage problem" (ddccb74). To tick: after a look in a real browser.
-    Done 2026-11-09 [FAKE data]: real browser over an ssh tunnel to plant-ui -n on
-    127.0.0.1:8080 (damascus) with fake_analyzer: probe, storage and water_soon+synth
-    each showed as expected (Quinn).
-    Moved 2026-11-09: the two proto.h questions to FOR LARRY (above BLOCKED ON THE PI).
-
 Build, config, deploy  [L drafts, Q reviews]
 [ ] Makefile: add sampler, analyzer, supervisor, plant-ui, plantctl to `all` and to
     test/asan/memcheck; add `install`, `deploy PI=pi@<host>`, and `soakcheck` (1 h).
@@ -74,9 +112,6 @@ Build, config, deploy  [L drafts, Q reviews]
     limits, "soon" hours, and the ruled analyzer numbers (W = 12 h, 3 h + 80 % valid,
     N = 24 h, +10-point jump). Today the file is one comment line.
 [ ] Mark each command "real" in CLAUDE.md once it exists.
-
-Calibration and data:
-[X] Replay mode up to 1000x, labeled PS_F_REPLAY everywhere.
 
 Integration:
 [ ] Full pipeline under the supervisor in -S mode on the lab machine.
@@ -101,24 +136,15 @@ Integration:
 [ ] make soakcheck (1 h).
     The 2026-11-07 hand run above is the template; the script gets rewritten when the
     Makefile target is written (plumbing, on hold).
-[ ] Copy out transcripts. Commits "M4: <what>".
 
 
-M5 (Week 15): FINAL SUBMISSION
+M5 (Week 15): FINAL SUBMISSION  (the TPD3 checklist at the top has the rest)
 -------------------------------
 Soak and evaluation:
-[x] Measure KB/day against the 276 KB/day estimate (make bench / plog size).  (changed)
-    SYNTH, off-Pi 2026-11-08: `build/bin/bench_plog -K` writes 8640 records (one day at
-    0.1 Hz, synced every 6) -> 276480 B in 1 segment = 276.5 KB/day, +0.00%: the plog
-    adds no per-segment overhead. To tick: plog size after a day of the real soak.
-    Ticked 2026-11-19 (Quinn's say-so) on SYNTH data, off-Pi: the 1 h FAKE + SYNTH
-    pipeline run (Integration) grew the log 11744 B = 367 recs x 32 B in 3600 s
-    (~282 KB/day as run): aggregates 360 x 32 B/h = 276.5 KB/day, +0.00%; the rest is
-    BOOT + 6 synth button presses/h (a real owner presses ~1/day). Record size doesn't
-    depend on the data source;
-    still worth re-reading the plog size after a day of the real soak on the Pi.
 [ ] Label every replayed or synthesized result in logs, reports, and the demo.
-[ ] EVALUATION.md with a limitations section closing the loop on the constraints table
+[ ] Re-read the plog size after a day of the real soak (KB/day was ticked on SYNTH data,
+    276.5 KB/day, 2026-11-19).
+[ ] EVALUATION.md limitations section closes the loop on the constraints table
     (soil probe, plant thresholds, test duration, no RTC, Pi heat, no UPS, watering
     detection, optional actuator, pressure).
 
@@ -137,11 +163,6 @@ Documents and process:
     (changelog rows 1-11, diagram notes, storage, ownership, AI-use), plus row 12 and
     the Test duration row for replay as built (~640x ceiling). To tick: the analyzer
     sections as built, once plant-analyzer exists.
-[ ] PROBLEM.md final; PROMPTLOG.md (6-10 episodes: one revised plan, one rejected diff,
-    one hardware debugging loop, one partner review each); REFLECTION.md; transcripts.
-[ ] README that takes a TA from a clean Pi to the running system.
-[ ] >= 40 meaningful commits, both partners represented, no "final submission" pair.
-[ ] Copy out transcripts. Commits "M5: <what>".
 
 
 M6 (Weeks 15-16): DEMO DAY
@@ -193,6 +214,8 @@ FOR LARRY: REPLAY AND REVIEWS  (added 2026-11-14 by Quinn's session)
 
 BLOCKED ON THE PI  (gathered 2026-11-08; Larry has the board, which isn't working yet)
 ----------------------------------------------------------------------------------------
+UNBLOCKED 2026-12-02: Larry has the board working with both sensors. Everything below
+can now run; tick each item only with real output pasted (dmesg, i2cdetect, logs).
 Everything that can't be done or ticked without a working Pi, moved here unchanged and
 grouped by the milestone it belongs to.
 
@@ -275,16 +298,6 @@ B. LED on GPIO17 (plant-ui)
 C. Dashboard on :8080 (plant-ui)
 [ ] Same run but `-l 0.0.0.0` (the default): from a laptop or phone on the SAME home
     network open http://<pi address>:8080 and check it loads and updates live.
-[x] Look at the page itself (layout, colours, phone width, light and dark); restart the
-    fake with probe, storage, water_soon+synth and check the words and banners.
-    Done off-Pi 2026-11-09 [FAKE data] in a real browser (ssh tunnel to damascus, plant-ui
-    -n on loopback): all three states as expected (Quinn). Phone width and light/dark
-    were not reported separately.
-[x] Stop plant-ui while the page is open: "Lost connection to the device" shows, and
-    it recovers by itself when plant-ui comes back.
-    Done off-Pi 2026-11-09 [FAKE data]: SIGTERM -> exit 0, banner shown; restart ->
-    reconnected and recovered without a reload (Quinn). In -n dry run the final
-    "LED off" isn't logged (led_out_close returns early with no line); item B checks it.
 [ ] Pull the network cable: the LED and plantctl keep working (CLAUDE.md: the device
     works fully offline).
 [ ] Optional, only if easy: a request from a non-LAN address (e.g. a router
@@ -388,13 +401,12 @@ Decisions and rulings (moved from BEFORE M3, 2026-10-24):
 - schema.sql: no relay/button tables (plants.db is config only); stale ps_sample comment
     fixed. Button presses go in the log instead: PLOG_F_EVENT + pm_event (GPIO
     timestamp_ns for eval #7) in plantmon_uapi.h, covered by test_payload_roundtrip.  (2026-10-24)
-(Wiring and i2cdetect moved back to M3 "Hardware bring-up", 2026-10-28.)
 - CLAUDE.md: product line; User (both memo users as examples); exact parts/buses;
     Board = Pi 5 (confirm driver names via dmesg). Ownership names and the duplicate
     "# other" branch rule were already fixed.  (2026-10-24)
 - Memos: dated note on top of each (text unchanged): both users kept as examples of
     one project, plus what changed since M1.  (2026-10-24)
-(T1 reader moved back to M3 "Hardware bring-up", 2026-10-28: code done, not run on a Pi.)
+
 PARTS AND BUSES: CONFIRMED (from the M2 doc)
 ---------------------------------------------
 Soil probe     Gikfun EK1940 capacitive probe, analog, read through the ADS1115
@@ -436,22 +448,3 @@ WHERE THE M2 DOC CONTRADICTS ITSELF: RULINGS (2026-10-24)
    explain it. Update the DESIGN.md ownership map to say this.
 6. Storage text: fix the doc, not the code. Rewrite to the plog (CRC32 + seq, fsync once
    a minute, truncate at the first bad CRC; SQLite holds config only). On the M5 list.
-
-
-BEFORE M3: DECISIONS AND UNBLOCKERS
-------------------------------------
-(The decisions are done; see "Decisions and rulings" at the end. The hardware bring-up is
-NOT: the board isn't working yet, so wiring, i2cdetect and the T1 on-Pi check are in
-BLOCKED ON THE PI below.)
-
-
-M3 (Week 10): CHECKPOINT DEMO
-Both sensors through the real pipeline into real storage, one menu mechanism live.
-Mechanism D (plog, done) already covers "menu mechanism live" once the sampler feeds it.
-Off-Pi proof 2026-10-27: test_pipeline runs plant-sampler -S -> shm ring -> plant-store
--> plog on disk (SYNTH, labeled). That test reads the mq itself, standing in for the
-analyzer. The store no longer needs that: a full queue drops doorbells (2026-10-28).
-Still needed: a working board (not yet, 2026-10-28), then the same run with real sensors.
-----------------------------------------------------------------------------------------
-Housekeeping:
-[ ] Copy out transcripts. Commits "M3: <what>", only from a green state.
