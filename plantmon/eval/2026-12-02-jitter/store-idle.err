@@ -1,0 +1,17 @@
+plant-store: heartbeat disabled (no PLANTMON_HB_FD)
+plant-store: recovered log-idle: next_seq 0, 1 segment(s), 0 torn bytes dropped
+plant-store: boot 1 (new boot)
+plant-store: no log-idle/seqmark: first run, treated as clean
+plant-store: BOOT boot=1 clean=1 next_seq=0
+plant-store: CLOCK_SYNCED offset=1788458164 boot=1
+plant-store: attached to /ev1-ring
+plant-store: MQ_FULL dropped=1 (analyzer not reading) [SYNTH]
+plant-store: MQ_FULL dropped=7 (analyzer not reading) [SYNTH]
+plant-store: MQ_FULL dropped=13 (analyzer not reading) [SYNTH]
+plant-store: MQ_FULL dropped=19 (analyzer not reading) [SYNTH]
+plant-store: MQ_FULL dropped=25 (analyzer not reading) [SYNTH]
+plant-store: MQ_FULL dropped=31 (analyzer not reading) [SYNTH]
+plant-store: MQ_FULL dropped=37 (analyzer not reading) [SYNTH]
+plant-store: MQ_FULL dropped=43 (analyzer not reading) [SYNTH]
+plant-store: MQ_FULL dropped=49 (analyzer not reading) [SYNTH]
+plant-store: exit 0 (next_seq 61) [SYNTH]

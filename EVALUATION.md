@@ -2,12 +2,13 @@
 
 Drafted 2026-11-09 in Quinn's session; Larry to review.
 Updated 2026-11-16 (Quinn's session): Test duration row, replay as built.
+Updated 2026-12-02 (Quinn's session): fault-injection excerpts (#3, #4, #6).
 
-Status: nothing in this file has been measured on the Raspberry Pi yet. The board isn't
-working (Larry has it), so the 48 h soak and every on-board evaluation are still to run.
-What exists today is off-Pi evidence from the lab machine (damascus), using synthesized
+Status: nothing in this file has been measured on the Raspberry Pi yet. The board has
+worked with both sensors since 2026-12-02 (Larry), and the 48 h soak and every on-board
+evaluation are still to run. What exists today is off-Pi evidence from the lab machine (damascus), using synthesized
 [SYNTH] or fake [FAKE] data and the real daemon binaries. It shows the software behaves
-as designed; it does not show the hardware targets are met. Each result below says which
+as designed. It does not show the hardware targets are met. Each result below says which
 kind it is, the command that produced it, and the date.
 
 Labels: [SYNTH] = sampler -S synthesized readings; [FAKE] = fake_analyzer or fake_child
@@ -19,10 +20,10 @@ stand-ins; [REPLAY] = recorded data replayed; no label = real sensors on the Pi.
 |---|---|---|---|---|
 | 1 | Sampling rate and jitter (24 h) | Mean 1.00 Hz ± 1%; p99 interval 1 s ± 50 ms | Not yet run | Needs the real T1 timerfd on the Pi |
 | 2 | Data loss, normal (7 days) | 0 sequence gaps | Off-Pi evidence only | 1 h run 2026-11-10 [SYNTH], damascus: supervisor -W + store + sampler -S + plant-ui -n, 3608 s, 0 RESTART, EXIT clean. `build/bin/plog_count <log>`: 367 records (360 aggregates = one per 10 s, 7 events), **0 sequence jumps, 0 gap records, 0 corrupt segments**. The boot marker isn't SYNTH-flagged (store-written, not sensor data); the other 366 records are. Earlier 1 h run 2026-11-07: next_seq 367, gaps not counted. 7-day run on the Pi pending |
-| 3 | Data loss on power cut (20 pulls) | ≤ 60 s lost per cut; 0 unrecoverable logs | Off-Pi evidence only | crashsim in make test, 2026-11-09 [SYNTH]: 200 SIGKILLs at a random 0-3 ms, 109,799 records, 0 violations (recovery always succeeds, seq never goes backwards). Process crashes only: page-cache loss needs real power pulls |
-| 4 | Process recovery (kill -9 / SIGSTOP, 10x each) | Restart within 6 s; 0 records lost (sampler, store) | Off-Pi evidence only | test_supervisor [FAKE children]: kill -9 and SIGSTOP of a child each beat again within 6 s, at real timing. Not yet run 10x per real daemon |
+| 3 | Data loss on power cut (20 pulls) | ≤ 60 s lost per cut; 0 unrecoverable logs | Off-Pi evidence only | crashsim in make test, 2026-11-09 [SYNTH]: 200 SIGKILLs at a random 0-3 ms, 109,799 records, 0 violations (recovery always succeeds, seq never goes backwards); again 2026-12-02: 107,066 records, 0 violations (see Fault injection). Process crashes only: page-cache loss needs real power pulls |
+| 4 | Process recovery (kill -9 / SIGSTOP, 10x each) | Restart within 6 s; 0 records lost (sampler, store) | Off-Pi evidence only | test_supervisor [FAKE children]: kill -9 and SIGSTOP of a child each beat again within 6 s, at real timing. Hand run 2026-12-02 [SYNTH + FAKE], real daemons, once each (see Fault injection): kill -9 → respawn in 4-8 ms; SIGSTOP → respawn in 5.02 s; 0 sequence jumps, 0 gap records. Not yet run 10x per daemon, or on the Pi |
 | 5 | Watchdog recovery (SIGSTOP supervisor, 5x) | Reset within 15-17 s; logging within 90 s | Not yet run | Needs /dev/watchdog on the Pi; checklist A in to_do.txt |
-| 6 | Sensor fault detection (5 unplugs each) | Fault logged within 20 s; other sensor keeps logging | Off-Pi evidence only | test_sampler (fake I2C): SENSOR_FAULT bme280 reason=nack and ADC_TIMEOUT are logged. Time-to-fault not measured; real unplugs pending |
+| 6 | Sensor fault detection (5 unplugs each) | Fault logged within 20 s; other sensor keeps logging | Off-Pi evidence only | test_sampler (fake I2C): SENSOR_FAULT bme280 reason=nack and ADC_TIMEOUT are logged. Hand run 2026-12-02 [fake bus] (see Fault injection): BME280 fault at 4 ms, ADC at 1.0 s, I2C_BUS_STUCK at 5 s after start. Real unplugs mid-run, and the other sensor logging on, pending |
 | 7 | Event latency (20 presses) | p95 under 2 s, GPIO timestamp_ns → dashboard | Not yet run | Needs the analyzer and the button. plant-ui adds 0 ms measured push latency (UDS push → SSE, 2026-11-05 [FAKE]) |
 | 8 | Storage growth (7 days) | ≤ 350 KB/day | Off-Pi evidence only | bench_plog -K 2026-11-08 [SYNTH]: 8640 records = 276,480 B = 276.5 KB/day, +0.00% vs the 276 KB/day estimate. Real 7-day plog size pending |
 | 9 | Resource use (pidstat, 24 h) | Total CPU < 5%; total memory < 50 MB | Off-Pi evidence only | 1 h run 2026-11-10 [SYNTH], damascus (x86, 24 cores), no analyzer: pidstat -u -r every 10 s (359 samples): total **0.42 % of one core** average, 0.90 % worst 10 s window (plant-ui 0.35, store 0.04, sampler 0.02, supervisor 0.01). /proc RSS total ≈ 8.8 MB, +8 KB over the hour (store only); fds flat t=305..3605 s (sup 7, store 8, sampler 5, ui 6). Not representative of a Pi 5 core; the analyzer isn't included |
@@ -31,6 +32,75 @@ stand-ins; [REPLAY] = recorded data replayed; no label = real sensors on the Pi.
 Forecast accuracy (predicted vs actual time to threshold) is not a numbered target in
 DESIGN.md. It waits on the analyzer and the recorded drying cycle; the method is still
 to be decided (to_do.txt, Analyzer).
+
+## Fault injection: log excerpts (off-Pi)
+
+Hand runs on damascus, 2026-12-02, of the real binaries. Timestamps are wall clock (ms),
+added as each stderr line was read; `###` lines are the injector. Full raw logs and the
+run script: `plantmon/eval/2026-12-02-fault/`.
+
+### #4 Process recovery [SYNTH + FAKE]
+plant-supervisor -W with plant-store, plant-sampler -S and plant-ui -n (fake analyzer).
+Each child killed once with SIGKILL, then the sampler and the store each stopped with
+SIGSTOP, then a clean SIGTERM to the supervisor (`eval4-run.sh`, `eval4-recovery.log`).
+
+    16:00:45.202 ### kill -9 plant-store pid=1573673
+    16:00:45.205 plant-supervisor: EXIT plant-store pid=1573673 signal=9
+    16:00:45.208 plant-supervisor: RESTART plant-store reason=signal sig=9 in_s=0
+    16:00:45.210 plant-supervisor: SPAWN plant-store pid=1574120
+    16:00:45.216 plant-store: recovered log: next_seq 3, 1 segment(s), 0 torn bytes dropped
+    16:00:45.220 plant-store: BOOT boot=1 restart next_seq=3
+    ...
+    16:01:45.268 ### kill -STOP plant-sampler pid=1574445
+    16:01:49.281 plant-supervisor: SILENT plant-sampler pid=1574445 ms=5001
+    16:01:49.284 plant-supervisor: EXIT plant-sampler pid=1574445 signal=9
+    16:01:49.287 plant-supervisor: RESTART plant-sampler reason=heartbeat in_s=1
+    16:01:50.283 plant-supervisor: SPAWN plant-sampler pid=1575199
+    ...
+    16:02:26.349 plant-supervisor: EXIT clean
+
+| Fault | Injected → new child spawned | Target |
+|---|---|---|
+| kill -9 plant-store | 8 ms | ≤ 6 s |
+| kill -9 plant-sampler | 6 ms | ≤ 6 s |
+| kill -9 plant-ui | 4 ms | ≤ 6 s |
+| SIGSTOP plant-sampler | 5.015 s (5 s of silence, SIGKILL, then a 1 s backoff) | ≤ 6 s |
+| SIGSTOP plant-store | 5.019 s | ≤ 6 s |
+
+`plog_count` afterwards (`eval4-plog_count.txt`): 12 records, **0 sequence jumps, 0 gap
+records, 0 corrupt segments**. Each store restart picked up at the next sequence number.
+A killed or stopped sampler loses the readings of its unfinished 10 s window, which were
+never a record. A stopped store loses nothing, because the ring holds the sampler's
+records until the new store drains them. One run of each fault, not the 10x the target
+asks for, and on x86, not the Pi.
+
+Seen: after its restart, plant-ui showed NOT_READY (BLIP_2S) for 35 s until the fake
+analyzer's next push, while its first start got a SNAPSHOT right away. That comes from
+the fake serving one client between sleeps. It hasn't been checked against the real analyzer.
+
+### #6 Sensor fault detection [fake bus]
+plant-sampler on `-I /dev/null`: the bus opens, but every I2C transfer fails. No readings
+are produced, so there is no data to label (`eval6-fakebus.log`).
+
+    16:02:50.873 ### start
+    16:02:50.877 plant-sampler: SENSOR_FAULT bme280 reason=nack err=Inappropriate ioctl for device
+    16:02:51.878 plant-sampler: ADC_TIMEOUT count=1 err=Inappropriate ioctl for device
+    16:02:55.877 plant-sampler: I2C_BUS_STUCK
+    16:03:00.877 plant-sampler: I2C_RECOVERY failed
+
+BME280 fault logged 4 ms after start, the soil ADC on the first tick (1.0 s), and the bus
+declared stuck at 5 s and retried every 10 s, against a 20 s target. Not shown: a real
+unplug mid-run, and "the other sensor keeps logging" (both fail here).
+
+### #3 Power cut (process-crash stand-in) [SYNTH]
+`crashsim 200` (`eval3-crashsim.log`):
+
+    crashsim (SYNTH): 200 kills, 107066 records, 0 torn tails truncated, 0 violations
+
+test_store_fault (in make test) covers the storage fault paths. An injected ENOSPC
+rotates the oldest segment out (LOG_ROTATE, nothing lost). EIO holds records and drains
+them in order. A full hold writes one SYNTH GAP record. An fdatasync EIO logs
+STORAGE_FAULT and exits 2. Real power pulls on the microSD are still to run on the Pi.
 
 ## Limitations: closing the loop on the constraints table
 

@@ -208,7 +208,7 @@ A stop (`systemctl stop plantmon`) is clean and must not reset the board.
 | plantmon/include/ | shared formats: plantmon_uapi.h, ring.h, proto.h; heartbeat, crc32 | mixed |
 | plantmon/data/ | schema.sql, species_seed.sql | Quinn |
 | plantmon/tests/ | unit, fault and timing tests, fakes | |
-| DESIGN.md, EVALUATION.md, PROMPTLOG.md, PROBLEM.md, REFLECTION.md | project documents | both |
+| DESIGN.md, EVALUATION.md, PROMPTLOG.md, PROBLEM.md, REFLECTION-quinn.md, REFLECTION-larry.md | project documents | both |
 
 ## Network boundary
 The product makes no network calls except serving its own dashboard: no
