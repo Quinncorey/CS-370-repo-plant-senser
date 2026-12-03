@@ -243,7 +243,43 @@
 - What I took from it: a test that fails 1 time in 5 was 8 % of real events going
   missing, and counting them first is what made the fix checkable.
 
-## 2026-12-24: Quinn's session: partner check
+## 2026-12-02: Quinn's session: review of Larry's Pi 5 entry (Pico over USB, option B)
+- Reviewed Larry's 2026-12-02 entry "first run on the Pi 5, sensors not on the Pi's
+  I2C bus" and its transcript (transcripts/larry/M4/plantmon-pi-conversation.jsonl),
+  checking each claim against plantmon/sampler/. Option B changes my sampler, so it
+  needs my OK; this review is that decision.
+- Correction it forced on our own records: to_do.txt said "THE BOARD WORKS". The
+  sensors work on the Pico 2 W; on the Pi, i2cdetect -y 1 is empty and no real reading
+  has reached our daemons yet. On-Pi evaluation is still blocked on a sensor path.
+- What the entry got right: the bus wasn't stuck. Larry's pinctrl output showed SDA and
+  SCL both pu | hi while the sampler logged I2C_BUS_STUCK. In plant-sampler.c bus_down()
+  logs STUCK whenever neither chip answers, which is "bus empty / NACK", not SDA held
+  low. A misleading log name in my code, found from his real output (my fix: next entry).
+- Problems I raised with option B:
+  - The 200-300 line estimate was made without reading the sampler ("I haven't seen
+    the sampler's code"). The -R replay path already swaps the data source (replayer()
+    stands in for the reader and timer threads), so a serial source should follow that
+    pattern rather than go through tick(). Re-estimate against the code.
+  - The example line SOIL=31250 is on the ADS1115 scale; the Pico's ADC is 12-bit
+    (Larry's own capture: raw=3487 dry). Decide raw Pico counts + recalibrate, or scale
+    on the Pico, before the format is fixed.
+  - Failure handling not covered yet: USB unplug makes /dev/ttyACM0 disappear, so the
+    reader must reopen it without leaking fds (supervisable-daemon rule); the Pico's 1 s
+    and the sampler's 1 s tick are separate clocks, so "latest line, stale after N s"
+    has to be specified; eval #1 (tick jitter) would then partly measure the Pico.
+  - Unlisted option C: BME280 on the Pi's own I2C (existing driver, no code change),
+    Pico forwards soil only. Halves the protocol. Needs the BME280 headers soldered,
+    which option B's wiring also does.
+  - Option A was dismissed fast: a ~$5-10 ADS1115 keeps the code, its tests
+    (test_ads1115, fake_i2c), CLAUDE.md and the M2 doc true; B means rewriting docs,
+    the diagram and the ADS1115 polling-vs-interrupt comparison in EVALUATION.md.
+  - Smaller: is the Pico firmware product code under the C17 rule (MicroPython?), and
+    the Pico 2 W's WiFi must stay off (no-network rule).
+- Decision: option B, to save money (no ADS1115 to buy). The points above become
+  requirements for the serial-reader plan.
+- What I took from it: we need better documentation and communication of what is
+  happening. The board was "working" in to_do.txt while our daemons had never read a
+  real sensor on it, and the Pico had never been written into CLAUDE.md or the M2 doc.
 
 ## 2026-12-24: Quinn's session: handware issue
 - Commit: pending (Quinn commits).
