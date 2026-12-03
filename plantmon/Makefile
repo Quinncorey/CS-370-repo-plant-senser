@@ -1,6 +1,6 @@
 # Makefile: top-level build: builds everything, `make install`
 #
-# Storage and sampler targets so far (analyzer, supervisor, ui are still stubs):
+# Targets (the analyzer is being built in steps A1-A6, handoff-for-larry.md):
 #   make            build/bin/plant-store, build/bin/plant-sampler
 #   make test       unit tests + crashsim (200 kills)
 #   make asan       same tests under clang ASan+UBSan (gcc's libasan is not
@@ -34,7 +34,11 @@ FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
 all: $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-supervisor \
-     $(BUILD)/bin/plantctl $(BUILD)/bin/plant-ui
+     $(BUILD)/bin/plantctl $(BUILD)/bin/plant-ui $(BUILD)/bin/plant-analyzer
+
+$(BUILD)/bin/plant-analyzer: $(BUILD)/analyzer/plant-analyzer.o $(HB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 $(BUILD)/bin/plant-ui: $(BUILD)/ui/plant-ui.o $(BUILD)/ui/status_text.o $(BUILD)/ui/led.o $(BUILD)/ui/http.o $(HB_OBJS)
 	@mkdir -p $(dir $@)
