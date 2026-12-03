@@ -3,6 +3,7 @@
 Drafted 2026-11-09 in Quinn's session; Larry to review.
 Updated 2026-11-16 (Quinn's session): Test duration row, replay as built.
 Updated 2026-12-02 (Quinn's session): fault-injection excerpts (#3, #4, #6).
+Updated 2026-12-02 (Quinn's session): #1 jitter, idle vs loaded, off-Pi.
 
 Status: nothing in this file has been measured on the Raspberry Pi yet. The board has
 worked with both sensors since 2026-12-02 (Larry), and the 48 h soak and every on-board
@@ -18,7 +19,7 @@ stand-ins; [REPLAY] = recorded data replayed; no label = real sensors on the Pi.
 
 | # | Measurement | Target | Status | Result so far |
 |---|---|---|---|---|
-| 1 | Sampling rate and jitter (24 h) | Mean 1.00 Hz ± 1%; p99 interval 1 s ± 50 ms | Not yet run | Needs the real T1 timerfd on the Pi |
+| 1 | Sampling rate and jitter (24 h) | Mean 1.00 Hz ± 1%; p99 interval 1 s ± 50 ms | Off-Pi evidence only | Run 2026-12-02 [SYNTH], damascus, store + sampler -S, 600 s idle then 600 s with all 24 cores busy (see Sampling jitter): **1.00000 Hz** both phases; interval p99 **1000 ms idle, 1001 ms loaded** (max deviation 0 / 11 ms), 0 of 599 intervals outside ± 50 ms, 0 ticks skipped. 10 min per phase, x86; the 24 h run on the Pi pending |
 | 2 | Data loss, normal (7 days) | 0 sequence gaps | Off-Pi evidence only | 1 h run 2026-11-10 [SYNTH], damascus: supervisor -W + store + sampler -S + plant-ui -n, 3608 s, 0 RESTART, EXIT clean. `build/bin/plog_count <log>`: 367 records (360 aggregates = one per 10 s, 7 events), **0 sequence jumps, 0 gap records, 0 corrupt segments**. The boot marker isn't SYNTH-flagged (store-written, not sensor data); the other 366 records are. Earlier 1 h run 2026-11-07: next_seq 367, gaps not counted. 7-day run on the Pi pending |
 | 3 | Data loss on power cut (20 pulls) | ≤ 60 s lost per cut; 0 unrecoverable logs | Off-Pi evidence only | crashsim in make test, 2026-11-09 [SYNTH]: 200 SIGKILLs at a random 0-3 ms, 109,799 records, 0 violations (recovery always succeeds, seq never goes backwards); again 2026-12-02: 107,066 records, 0 violations (see Fault injection). Process crashes only: page-cache loss needs real power pulls |
 | 4 | Process recovery (kill -9 / SIGSTOP, 10x each) | Restart within 6 s; 0 records lost (sampler, store) | Off-Pi evidence only | test_supervisor [FAKE children]: kill -9 and SIGSTOP of a child each beat again within 6 s, at real timing. Hand run 2026-12-02 [SYNTH + FAKE], real daemons, once each (see Fault injection): kill -9 → respawn in 4-8 ms; SIGSTOP → respawn in 5.02 s; 0 sequence jumps, 0 gap records. Not yet run 10x per daemon, or on the Pi |
@@ -32,6 +33,38 @@ stand-ins; [REPLAY] = recorded data replayed; no label = real sensors on the Pi.
 Forecast accuracy (predicted vs actual time to threshold) is not a numbered target in
 DESIGN.md. It waits on the analyzer and the recorded drying cycle; the method is still
 to be decided (to_do.txt, Analyzer).
+
+## Sampling jitter, idle vs loaded (off-Pi) [SYNTH]
+
+Run on damascus (x86, 24 cores), 2026-12-02, `plantmon/eval/2026-12-02-jitter/run1.sh`.
+plant-store and `plant-sampler -S -v` run together, ring on and the store draining it,
+for 600 s idle, then 600 s with one `yes > /dev/null` per core (24 hogs; load average
+24.85 at the end). Each 1 Hz tick comes from the sampler's T1 timerfd (CLOCK_MONOTONIC,
+absolute, 1 s period, the same code path as on the Pi). The sampler takes its own
+CLOCK_MONOTONIC timestamp as soon as it wakes and prints `t=<s.ms> tick=N`. Readings are
+synthesized, so this measures the timing only. `stats1.py` computes the intervals from
+the printed timestamps:
+
+| Phase | Ticks | Rate | Interval min / p50 / p99 / max | \|dev\| p99 / max | Outside ± 50 ms | Skipped |
+|---|---|---|---|---|---|---|
+| Idle | 600 | 1.00000 Hz (+0.000%) | 1000 / 1000 / 1000 / 1000 ms | 0 / 0 ms | 0 | 0 |
+| Loaded (24 hogs) | 600 | 1.00000 Hz (+0.000%) | 989 / 1000 / 1001 / 1011 ms | 2 / 11 ms | 0 | 0 |
+
+    ticks-loaded.txt: ticks=600 span_s=599.000 rate_hz=1.00000 (+0.000%) interval_ms
+    min=989 p50=1000 p99=1001 max=1011 |dev| p99=2 max=11 outside_50ms=0
+    tick_numbers_skipped=0
+
+Both phases meet the target (mean 1.00 Hz ± 1 %, p99 within 1 s ± 50 ms). Under load
+a late wakeup is followed by a short interval (1011 ms, then 989 ms). The timer is
+absolute, so a late tick doesn't push the next one back, and the mean rate stays exact.
+Both daemons exited 0, and the store logged only the expected MQ_FULL lines (no analyzer
+reads the queue).
+
+Limits: timestamps are printed to the millisecond, so idle jitter under 1 ms reads as
+0. Each phase ran 10 min, not 24 h. The load is CPU only (no I/O, memory, or
+interrupt pressure). An x86 lab machine with 24 cores is not a Pi 5 with 4. Synthesized
+readings skip the I2C transfers, which add bus time to each real tick. The 24 h run with
+real sensors, idle and with `stress-ng` on all 4 cores, is still to do on the Pi.
 
 ## Fault injection: log excerpts (off-Pi)
 

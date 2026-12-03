@@ -242,6 +242,10 @@
   "recovered" every 150 s. Written up in to_do.txt under FOR LARRY.
 - What I took from it: a test that fails 1 time in 5 was 8 % of real events going
   missing, and counting them first is what made the fix checkable.
+
+## 2026-12-24: Quinn's session: partner check
+
+## 2026-12-24: Quinn's session: handware issue
 - Commit: pending (Quinn commits).
 
 ## 2026-12-02: Larry's session: first run on the Pi 5, sensors not on the Pi's I2C bus
