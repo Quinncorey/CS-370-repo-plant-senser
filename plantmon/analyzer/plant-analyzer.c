@@ -13,23 +13,30 @@
  *
  * One thread, one poll() loop (decided 2026-12-02, replaces the T1-T4 + mutex plan):
  *   signalfd   SIGTERM/SIGINT -> clean exit; SIGHUP -> reload plants.db
- *   timerfd    1 s tick: heartbeat, staleness, the 1/min model pass + PERIODIC push
- *   mq fd      doorbell -> read new records from the log          (step A2)
+ *   timerfd    1 s tick: heartbeat + a model pass; every 60th tick also logs a MODEL
+ *              line and sends the PERIODIC push
+ *   mq fd      doorbell -> read new records from the log, then a model pass
  *   UDS        listener + up to PM_UDS_MAX_CLIENTS subscribers    (step A4)
  * The heartbeat only beats from the loop, so a stuck loop stops beating and the
  * supervisor restarts us. No locks: nothing is shared between threads.
  *
- * Model (analyzer/model.[ch], a pure function; step A3), numbers ruled 2026-10-24:
+ * The model pass is cheap (<= 4320 points), so it runs every second and after each
+ * doorbell: a button press or a fault changes the state within ~1 s, not 1 min.
+ *
+ * Model (analyzer/model.[ch], a pure function), numbers ruled 2026-10-24:
  *  - slope: least squares of soil vs mono_s over the last W = 12 h, or since the fit
  *    last restarted if shorter. PS_F_SOIL_INVALID records are skipped.
  *  - forecast needs 3 h since the restart AND >= 80 % of the expected aggregates.
  *    time to threshold = (soil - species min) / -rate, only while drying.
- *  - the fit restarts on: PM_EV_BUTTON; soil >= 10 points above its 5 min minimum
- *    (watering); PM_EV_BOOT, a new boot number, or a seq jump (mono_s restarts).
- *  - states, first match wins: SENSOR_FAULT (probe invalid, store IO fault, no new
- *    record for > 30 s on our own clock), WATER_NOW, OVERWATERED, ENV_WARNING,
- *    NOT_READY (no forecast), WATER_SOON (forecast < N = 24 h), OK.
- *    Every change logs STATE from=... to=... reason=...
+ *  - the fit restarts (analyzer/window.[ch]) on: PM_EV_BUTTON; soil >= 10 points
+ *    above its 5 min minimum (watering); PM_EV_BOOT, a new boot number, a seq jump,
+ *    or mono_s going backwards.
+ *  - states, first match wins: SENSOR_FAULT (store IO fault, no new record for
+ *    > 30 s on our own clock, probe invalid), WATER_NOW, OVERWATERED, ENV_WARNING,
+ *    NOT_READY (not enough data), WATER_SOON (forecast < N = 24 h), OK (incl. not
+ *    drying). Every change logs STATE from=... to=... reason=...
+ * Profile: the first active plant with a sensor channel in plants.db. If it can't be
+ * loaded at startup: PROFILE_LOAD_FAILED using=default (built-in limits below).
  * Replay: rates use the records' mono_s (recording time), so replayed rates stay true;
  * data age and staleness use our clock since the last new record, never mono_s.
  * Relay: out of scope (decided 2026-12-02).
@@ -44,6 +51,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <inttypes.h>
 #include <mqueue.h>
 #include <poll.h>
@@ -58,6 +66,8 @@
 #include <unistd.h>
 
 #include "heartbeat.h"
+#include "model.h"
+#include "plantdb.h"
 #include "plantmon_uapi.h"
 #include "plog.h"
 #include "proto.h"
@@ -65,6 +75,13 @@
 
 #define DEFAULT_DIR  "/var/lib/plantmon/log"
 #define DEFAULT_DB   "/var/lib/plantmon/plants.db"
+#define MODEL_LOG_TICKS 60  /* a MODEL line (and, from A4, a PERIODIC push) per minute */
+
+/* Used when plants.db can't give us a plant: broad houseplant limits, not a species. */
+static const struct model_profile default_profile = {
+	.soil_min = 3000, .soil_max = 8000, .temp_min = 1000, .temp_max = 3200,
+	.rh_min = 2000, .rh_max = 8000,
+};
 
 struct analyzer {
 	const char *dir, *mq_name, *sock_path, *db_path;
@@ -77,6 +94,12 @@ struct analyzer {
 	uint64_t bad_msgs;    /* doorbells with the wrong size or version */
 	uint8_t store_status; /* PM_STORE_F_* from the newest doorbell */
 	uint64_t last_new_ns; /* our CLOCK_MONOTONIC when the newest aggregate arrived */
+	struct model_params params;
+	struct model_profile profile;
+	char plant_name[PM_NAME_LEN], species[PM_NAME_LEN];
+	struct model_out out; /* newest model pass */
+	int have_out;
+	unsigned ticks;
 	int stop, rc;
 };
 
@@ -265,6 +288,110 @@ static int read_log(struct analyzer *a, int live)
 	return 0;
 }
 
+/* Record units from plantdb's doubles (percent, C), clamped to the field's range. */
+static uint16_t to_u16(double v)
+{
+	v = round(v * 100.0);
+	return v < 0 ? 0 : v > 65535 ? 65535 : (uint16_t)v;
+}
+
+static int16_t to_s16(double v)
+{
+	v = round(v * 100.0);
+	return v < -32768 ? -32768 : v > 32767 ? 32767 : (int16_t)v;
+}
+
+/*
+ * Loads the first active plant with a sensor channel (one pot per device).
+ * 0: a->profile/plant_name/species set. -1: logged; a->* untouched.
+ */
+static int profile_load(struct analyzer *a)
+{
+	struct plant_profile *pp = NULL, *pick = NULL;
+	sqlite3 *db;
+	size_t n = 0;
+
+	db = plantdb_open(a->db_path, 1);
+	if (!db) {
+		logmsg("plants.db %s: cannot open", a->db_path);
+		return -1;
+	}
+	if (plantdb_load_profiles(db, &pp, &n) != 0) {
+		logmsg("plants.db %s: cannot load profiles", a->db_path);
+		plantdb_close(db);
+		return -1;
+	}
+	plantdb_close(db);
+	for (size_t i = 0; i < n && !pick; i++)
+		if (pp[i].channel >= 0)
+			pick = &pp[i];
+	if (!pick) {
+		logmsg("plants.db %s: no active plant with a sensor channel (%zu plant(s))",
+		       a->db_path, n);
+		free(pp);
+		return -1;
+	}
+	a->profile.soil_min = to_u16(pick->moisture_min_pct);
+	a->profile.soil_max = to_u16(pick->moisture_max_pct);
+	a->profile.temp_min = to_s16(pick->temp_min_c);
+	a->profile.temp_max = to_s16(pick->temp_max_c);
+	a->profile.rh_min = to_u16(pick->humidity_min_pct);
+	a->profile.rh_max = to_u16(pick->humidity_max_pct);
+	snprintf(a->plant_name, sizeof(a->plant_name), "%s", pick->name);
+	snprintf(a->species, sizeof(a->species), "%s", pick->species);
+	logmsg("PROFILE plant=\"%s\" species=%s soil=%u..%u temp=%d..%d rh=%u..%u",
+	       a->plant_name, a->species, a->profile.soil_min, a->profile.soil_max,
+	       a->profile.temp_min, a->profile.temp_max, a->profile.rh_min, a->profile.rh_max);
+	free(pp);
+	return 0;
+}
+
+static uint32_t data_age_s(const struct analyzer *a)
+{
+	uint64_t d;
+
+	if (a->last_new_ns == 0)
+		return 0;  /* nothing ever arrived: the window is empty, NOT_READY anyway */
+	d = (now_ns() - a->last_new_ns) / 1000000000u;
+	return d > UINT32_MAX ? UINT32_MAX : (uint32_t)d;
+}
+
+static void log_model(const struct analyzer *a, const char *what)
+{
+	const struct model_out *o = &a->out;
+	char ttt[24];
+
+	if (o->time_to_threshold_s == PM_TTT_NONE)
+		snprintf(ttt, sizeof(ttt), "none");
+	else
+		snprintf(ttt, sizeof(ttt), "%u", o->time_to_threshold_s);
+	logmsg("%s state=%s reason=%s soil=%u rate_h=%d ttt_s=%s points=%u span_s=%u age_s=%u",
+	       what, model_state_name(o->state), model_reason_name(o->reason), o->soil,
+	       o->drying_rate, ttt, o->fit_points, o->fit_span_s, data_age_s(a));
+}
+
+/* Runs the model; logs STATE on a change. Returns 1 if the state changed. */
+static int model_pass(struct analyzer *a)
+{
+	struct model_out o;
+	uint8_t from;
+	int first = !a->have_out;
+
+	model_run(a->win, &a->profile, &a->params, data_age_s(a), a->store_status, &o);
+	from = a->out.state;
+	if (!first && o.state == a->out.state && o.reason == a->out.reason) {
+		a->out = o;
+		return 0;
+	}
+	a->out = o;
+	a->have_out = 1;
+	logmsg("STATE from=%s to=%s reason=%s soil=%u ttt_s=%d",
+	       first ? "START" : model_state_name(from), model_state_name(o.state),
+	       model_reason_name(o.reason), o.soil,
+	       o.time_to_threshold_s == PM_TTT_NONE ? -1 : (int)o.time_to_threshold_s);
+	return 1;
+}
+
 /* --- loop handlers --- */
 
 static void on_signal(struct analyzer *a)
@@ -307,7 +434,11 @@ static void on_tick(struct analyzer *a)
 			a->rc = 2;
 		}
 		a->stop = 1;
+		return;
 	}
+	model_pass(a);
+	if (++a->ticks % MODEL_LOG_TICKS == 0)
+		log_model(a, "MODEL");
 }
 
 /* Drains every queued doorbell, then reads what the log gained. */
@@ -337,8 +468,8 @@ static void on_doorbell(struct analyzer *a)
 		a->rc = 2;
 		return;
 	}
-	if (rang)
-		read_log(a, 1);
+	if (rang && read_log(a, 1) == 0)
+		model_pass(a);
 }
 
 static int run(struct analyzer *a)
@@ -383,7 +514,8 @@ int main(int argc, char **argv)
 	struct analyzer a = {
 		.dir = DEFAULT_DIR, .mq_name = PM_MQ_NAME, .sock_path = PM_UDS_PATH,
 		.db_path = DEFAULT_DB, .sig_fd = -1, .tick_fd = -1, .mq = (mqd_t)-1,
-		.win = &window,
+		.win = &window, .params = MODEL_PARAMS_DEFAULT, .profile = default_profile,
+		.plant_name = "unknown plant", .species = "default",
 	};
 	int opt, hb, rc;
 
@@ -427,6 +559,8 @@ int main(int argc, char **argv)
 		close(a.sig_fd);
 		return 1;
 	}
+	if (profile_load(&a) != 0)
+		logmsg("PROFILE_LOAD_FAILED using=default");
 	win_init(a.win);
 	if (read_log(&a, 0) == 0)
 		logmsg("MODEL_RELOADED records=%" PRIu64 " aggs=%" PRIu64 " events=%" PRIu64
@@ -435,6 +569,8 @@ int main(int argc, char **argv)
 		       win_len(a.win), win_fit_len(a.win), a.win->have_seq ? a.win->next_seq : 0);
 	else
 		logmsg("NOT_READY: no log yet, waiting for the store's doorbell");
+	model_pass(&a);
+	log_model(&a, "MODEL");
 
 	rc = run(&a);
 

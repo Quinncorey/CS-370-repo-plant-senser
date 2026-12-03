@@ -26,6 +26,25 @@ static uint8_t rec_flags(const struct plog_rec *r)
 	return r->agg.flags;
 }
 
+/* Valid soil this far above the fit's 5 min minimum: someone watered. */
+static int watered(const struct window *w, const struct pm_agg *a)
+{
+	uint64_t k = w->total;
+	uint32_t lowest = UINT32_MAX;
+
+	if (a->flags & PS_F_SOIL_INVALID)
+		return 0;
+	while (k > w->fit_from && w->total - k < WIN_CAP) {
+		const struct pm_agg *p = &w->a[--k % WIN_CAP];
+
+		if (a->mono_s - p->mono_s > WIN_JUMP_LOOKBACK_S)
+			break;
+		if (!(p->flags & PS_F_SOIL_INVALID) && p->soil < lowest)
+			lowest = p->soil;
+	}
+	return lowest != UINT32_MAX && (uint32_t)a->soil >= lowest + WIN_JUMP;
+}
+
 enum win_reset win_add(struct window *w, const struct plog_rec *r)
 {
 	enum win_reset why = WIN_RS_NONE;
@@ -43,6 +62,8 @@ enum win_reset win_add(struct window *w, const struct plog_rec *r)
 	else if (!(r->flags & (PLOG_F_GAP | PLOG_F_EVENT)) && w->total > w->fit_from &&
 		 r->agg.mono_s < w->a[(w->total - 1) % WIN_CAP].mono_s)
 		why = WIN_RS_TIME_BACK;
+	else if (!(r->flags & (PLOG_F_GAP | PLOG_F_EVENT)) && watered(w, &r->agg))
+		why = WIN_RS_WATERING;
 
 	w->next_seq = r->seq + 1;
 	w->have_seq = 1;
@@ -93,6 +114,7 @@ const char *win_reset_name(enum win_reset r)
 	case WIN_RS_BOOT:      return "boot";
 	case WIN_RS_SEQ_JUMP:  return "seq_jump";
 	case WIN_RS_TIME_BACK: return "time_back";
+	case WIN_RS_WATERING:  return "watering";
 	}
 	return "?";
 }

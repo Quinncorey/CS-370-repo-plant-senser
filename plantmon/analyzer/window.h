@@ -10,9 +10,14 @@
  *   SEQ_JUMP   a seq that isn't last + 1 (power-cut SEQ_GAP, lost records)
  *   TIME_BACK  an aggregate older than the previous one in the same boot
  *              (e.g. a replay restarted)
+ *   WATERING   valid soil >= WIN_JUMP above the lowest valid soil of the current
+ *              fit in the last WIN_JUMP_LOOKBACK_S (ruled 2026-10-24: watering adds
+ *              20-40 points but soaks in over minutes, so one window would miss
+ *              a slow soak). While the soak keeps rising it can fire again, which
+ *              moves the fit start to the top of the curve.
  * PLOG_F_GAP records (aggregates lost in the ring) are counted but don't restart
  * the fit: time stays continuous, only some points are missing.
- * Watering detected from the soil curve itself is the model's job (model.[ch]).
+ * Watering is detected here, per record, so the rebuild and the live path agree.
  */
 #ifndef PLANTMON_WINDOW_H
 #define PLANTMON_WINDOW_H
@@ -23,6 +28,8 @@
 #include "plantmon_uapi.h"
 
 #define WIN_CAP  8640u   /* 24 h at one aggregate per 10 s */
+#define WIN_JUMP 1000u   /* 10 percentage points, in 0.01 % of range */
+#define WIN_JUMP_LOOKBACK_S 300u
 
 enum win_reset {
 	WIN_RS_NONE = 0,
@@ -30,6 +37,7 @@ enum win_reset {
 	WIN_RS_BOOT,
 	WIN_RS_SEQ_JUMP,
 	WIN_RS_TIME_BACK,
+	WIN_RS_WATERING,
 };
 
 struct window {

@@ -182,6 +182,44 @@ static void test_flags(void)
 	CHECK(strcmp(win_reset_name(WIN_RS_SEQ_JUMP), "seq_jump") == 0);
 }
 
+static void test_watering(void)
+{
+	struct plog_rec r;
+	int fired = 0;
+
+	/* Drying with +-50 noise: never 10 points above the 5 min minimum. */
+	reset();
+	for (uint32_t i = 0; i < 360; i++) {
+		r = agg(1, 10 * i, (uint16_t)(4000 - i + (i % 2 ? 50 : -50)));
+		CHECK(win_add(&w, &r) == WIN_RS_NONE);
+	}
+	/* A slow soak: +250 per window from 3640, crosses +1000 within 5 min. */
+	for (uint32_t i = 0; i < 6; i++) {
+		r = agg(1, 3600 + 10 * i, (uint16_t)(3640 + 250 * i));
+		if (win_add(&w, &r) == WIN_RS_WATERING)
+			fired++;
+	}
+	CHECK(fired >= 1);
+	CHECK(w.fit_from > 0);
+
+	/* A rise of 10 points spread over an hour is not watering. */
+	reset();
+	for (uint32_t i = 0; i < 360; i++) {
+		r = agg(1, 10 * i, (uint16_t)(3000 + 3 * i));
+		CHECK(win_add(&w, &r) == WIN_RS_NONE);
+	}
+
+	/* A spike on an invalid reading is not watering. */
+	reset();
+	r = agg(1, 0, 3000);
+	win_add(&w, &r);
+	r = agg(1, 10, 9000);
+	r.agg.flags = PS_F_SOIL_INVALID;
+	CHECK(win_add(&w, &r) == WIN_RS_NONE);
+	r = agg(1, 20, 3000);
+	CHECK(win_add(&w, &r) == WIN_RS_NONE);
+}
+
 int main(void)
 {
 	test_plain_run();
@@ -192,5 +230,6 @@ int main(void)
 	test_time_back();
 	test_gap_record();
 	test_flags();
+	test_watering();
 	CHECK_DONE("test_window");
 }

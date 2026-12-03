@@ -30,16 +30,17 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/test_pipeline $(BUILD)/bin/test_replay $(BUILD)/bin/fake_child $(BUILD)/bin/test_supervisor \
              $(BUILD)/bin/fake_analyzer $(BUILD)/bin/test_plantctl $(BUILD)/bin/test_led_pattern \
              $(BUILD)/bin/test_ui $(BUILD)/bin/test_http $(BUILD)/bin/plog_count $(BUILD)/bin/test_logline \
-             $(BUILD)/bin/test_window
+             $(BUILD)/bin/test_window $(BUILD)/bin/test_model
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
 all: $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-supervisor \
      $(BUILD)/bin/plantctl $(BUILD)/bin/plant-ui $(BUILD)/bin/plant-analyzer
 
-$(BUILD)/bin/plant-analyzer: $(BUILD)/analyzer/plant-analyzer.o $(BUILD)/analyzer/window.o $(PLOG_OBJS) $(HB_OBJS)
+$(BUILD)/bin/plant-analyzer: $(BUILD)/analyzer/plant-analyzer.o $(BUILD)/analyzer/model.o $(BUILD)/analyzer/window.o \
+                             $(PLOG_OBJS) $(DB_OBJS) $(HB_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE) -lm -o $@
 
 $(BUILD)/bin/plant-ui: $(BUILD)/ui/plant-ui.o $(BUILD)/ui/status_text.o $(BUILD)/ui/led.o $(BUILD)/ui/http.o $(HB_OBJS)
 	@mkdir -p $(dir $@)
@@ -90,6 +91,10 @@ $(BUILD)/bin/test_sampler: $(BUILD)/tests/test_sampler.o $(DB_OBJS)
 $(BUILD)/bin/test_window: $(BUILD)/tests/test_window.o $(BUILD)/analyzer/window.o
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/bin/test_model: $(BUILD)/tests/test_model.o $(BUILD)/analyzer/model.o $(BUILD)/analyzer/window.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -lm -o $@
 
 $(BUILD)/bin/test_agg: $(BUILD)/tests/test_agg.o $(BUILD)/sampler/agg.o $(DB_OBJS)
 	@mkdir -p $(dir $@)
@@ -218,6 +223,7 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_sampler $(BUILD)/bin/plant-sampler data
 	$(BUILD)/bin/test_agg
 	$(BUILD)/bin/test_window
+	$(BUILD)/bin/test_model
 	$(BUILD)/bin/test_ring_prod
 	$(BUILD)/bin/test_synth
 	$(BUILD)/bin/test_pipeline $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler data $(BUILD)/bin/plant-supervisor
@@ -256,6 +262,7 @@ memcheck: all $(TESTS)
 		$(BUILD)/bin/test_sampler $(BUILD)/bin/plant-sampler data
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_agg
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_window
+	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_model
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_ring_prod
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_synth
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
