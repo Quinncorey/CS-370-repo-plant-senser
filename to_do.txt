@@ -1,9 +1,9 @@
 plant-senser: project to-do list, sorted by milestone
-(updated 2026-12-02: TPD3 FINAL SUBMISSION checklist added at the top;
-previous 2026-11-08, 2026-11-05, 2026-10-28)
+(updated 2026-12-02. Rule from 2026-12-02: when an item is done, DELETE it; when part
+of one is done, rewrite it to say only what is left. The history is in git.)
 =====================================================================================
 Tags: [Q] Quinn  [L] Larry  [Both] shared  [?] unclaimed in the design doc
-      [ ] open  [x] done  (changed) = changed to match the M2 doc  (new) = added from the M2 doc
+      [ ] open  (changed) = changed to match the M2 doc  (new) = added from the M2 doc
 Handout weeks: M3 = Week 10, M4 = Week 14, M5 = Week 15, M6 = demo day, Weeks 15-16.
 Build + test + asan must pass before anything is "done". Copy out .jsonl transcripts at
 every milestone M1-M5.
@@ -11,6 +11,9 @@ every milestone M1-M5.
 TPD3: FINAL SUBMISSION CHECKLIST  (added 2026-12-02, from the TPD3 handout)
 ---------------------------------------------------------------------------
 Status as of 2026-12-02: off-Pi work is green (26/26 test + asan, 2026-11-19).
+Size 2026-12-02 (git-tracked, raw lines incl. comments/blanks): C 15,552 (.c 14,423 +
+.h 1,129) = product 7,553 + tests 7,999; plus web 200, Makefile 272, scripts 131,
+SQL 70. Analyzer is a 75-line stub.
 THE BOARD WORKS (2026-12-02, Larry, per Quinn): Larry has the Pi 5 up with both
 sensors (transcripts/larry/M3/sensor-debug-transcript.jsonl, pushed today). On-Pi
 work is unblocked. The on-board evidence (i2cdetect, dmesg, driver names) isn't in
@@ -20,26 +23,23 @@ Critical path: analyzer + sensors on the Pi -> 48 h soak -> EVALUATION.md number
 
 Group files:
 [ ] Repo: source + .git, 40+ worthwhile commits across both partners, NO squash.
-    2026-12-02: 95 commits on origin/main (Quinn 87, Larry 8). Larry's 8 are transcripts,
-    memos and merges only; his analyzer / Pi work needs to land as his own commits.
+    2026-12-02 (evening): 107 commits on origin/main (Quinn 95, Larry 12). Larry's are
+    transcripts, memos and merges only; his analyzer / Pi work needs to land as his own commits.
     Pull origin/main first (Larry's e57d5f7 is not on this branch).
-[x] CLAUDE.md.
 [ ] README.md: clean Pi -> running system (set up the Pi, attach sensors, build, run).
     Sections 1, 2, 6, 7 still say [Pi: not yet run]; fill them from Larry's bring-up
     (wiring photo/table, Pi 5 OS + i2c enable, real driver names from dmesg).
 [ ] PROBLEM.md: final pass (last edited 2026-11-10).
 [ ] DESIGN.md: final pass; analyzer sections as built (see M5 Documents below).
-[ ] EVALUATION.md, 3-4 pages (today ~1,300 words, mostly "Not yet run"). Needs:
-    [ ] Latency/timing distributions, idle AND loaded CPU (e.g. stress-ng on all cores):
-        sampler tick interval (#1 jitter), button -> dashboard (#7). Off-Pi run can
-        start now [SYNTH], labeled; the real numbers come from the Pi.
+[ ] EVALUATION.md, 3-4 pages (today ~2,400 words, mostly "Not yet run"). Needs:
+    [ ] Timing, idle AND loaded (stress-ng on all 4 cores), on the Pi: #1 tick jitter
+        (24 h, real sensors) and #7 button -> dashboard (needs the analyzer).
     [ ] CPU and RSS per process: idle, and throughout the 48 h soak (pidstat -u -r 10 s).
         Have: 1 h off-Pi [SYNTH] 2026-11-10 (#9), no analyzer.
     [ ] One domain-specific metric: forecast accuracy (predicted vs actual time to
         threshold). Needs the analyzer + one real drying cycle. Fallback: replay error.
-    [ ] Fault-injection results WITH log excerpts: kill -9 / SIGSTOP per daemon (#4),
-        watchdog (#5), sensor unplug (#6), power cut / crashsim (#3). Excerpts from
-        crashsim, test_supervisor, test_sampler can be pulled now [SYNTH]/[FAKE].
+    [ ] Fault injection, still to add: #5 watchdog (Pi), #4 at 10x per daemon, real
+        sensor unplugs (#6) and power pulls (#3) on the Pi.
     [ ] Mechanism comparisons: D (plog vs SQLite/plain write, fsync cost) and E
         (supervisor + hw watchdog vs systemd Restart= alone); polling vs interrupt for
         the ADS1115 (ALERT/RDY not wired) and GPIO edge events vs polling the button.
@@ -52,26 +52,29 @@ Per-partner files (Quinn AND Larry, each):
 [ ] PROMPTLOG.md, 6-10 annotated episodes, including:
     one review of the partner's work / one rejected or modified diff / one debugging
     session using hardware feedback / one revised plan.
-    Quinn: 7 episodes. Audit them against the four types. Quinn has had no board, so
-      the hardware episode must be one where Larry's real output (dmesg, i2cdetect)
-      drove the fix, or Quinn joins a session at the Pi.
+    Quinn: 7 episodes (audited 2026-12-02). Have: modified diff (10-26, 10-28) and
+      revised plan (10-28). Missing: (1) a review of Larry's work: review his
+      sensor-debug transcript (e57d5f7) or his analyzer; (2) a hardware episode
+      where Larry's real output (dmesg, i2cdetect) drove a fix, or join him at the
+      Pi. Also: the 11-11..14 entry still says "Commit: pending"; fill in the hash.
     Larry: no PROMPTLOG yet. His sensor-debug transcript is the obvious hardware episode.
     Decide: one shared file with a section per partner, or two files.
-[ ] REFLECTION, one page each: REFLECTION-quinn.md (with the shared facts as notes)
-    and REFLECTION-larry.md (stub). Split 2026-12-02. Each partner writes their own.
-[ ] .jsonl transcripts copied out: Quinn M5 (latest sessions incl. this one), Larry
-    analyzer + Pi sessions.
+[ ] REFLECTION, one page each: each partner writes their own (REFLECTION-quinn.md,
+    REFLECTION-larry.md is a stub).
+[ ] .jsonl transcripts copied out: Larry analyzer + Pi sessions. Quinn: recopy
+    c39a06c2 at the end of this session, and copy any later sessions.
 
 Larry (needs doing by Larry; Quinn can't on the board):
 [ ] Claim analysis in CLAUDE.md, build plant-analyzer (handoff-for-larry.md A1-A6).
+    2026-12-02: CLAUDE.md now lists analysis + plumbing under Larry (added in Quinn's
+    commit 4840649; the header still says "(no claims yet)"). Larry confirms with his
+    own "M5: claim analysis" commit.
 [ ] ON-PI CHECKLIST (below), hardware bring-up evidence into the repo.
 [ ] Start the 48 h soak; send raw logs.
 [ ] Review one of Quinn's PROMPTLOG episodes (FOR LARRY: REPLAY AND REVIEWS below).
 
 Quinn, doable now off-Pi:
-[ ] EVALUATION.md: idle vs loaded run [SYNTH], fault-injection excerpts, comparisons.
-[ ] PROMPTLOG audit against the four required episode types.
-[x] Split REFLECTION.md into a Quinn part and a Larry part. (2026-12-02: two files)
+[ ] EVALUATION.md: mechanism comparisons.
 [ ] Review one of Larry's episodes (analyzer or sensor bring-up) once it exists.
 [ ] Once the analyzer exists: uncomment it in systemd/plantmon.service.
 
@@ -102,10 +105,7 @@ Analyzer: plant-analyzer  [L]
 Build, config, deploy  [L drafts, Q reviews]
 [ ] Makefile: add sampler, analyzer, supervisor, plant-ui, plantctl to `all` and to
     test/asan/memcheck; add `install`, `deploy PI=pi@<host>`, and `soakcheck` (1 h).
-    Partly 2026-11-05: supervisor + fake_child, test_supervisor and test_store_stop are in;
-    then plantctl and plant-ui in `all`; fake_analyzer, test_plantctl, test_led_pattern,
-    test_ui and test_http in test/asan/memcheck (Quinn, unclaimed plumbing). Still
-    missing: analyzer, install (must copy ui/web to /usr/local/share/plantmon/web,
+    Left: analyzer, install (must copy ui/web to /usr/local/share/plantmon/web,
     plant-ui's default -w), deploy, soakcheck.
 [ ] scripts/install.sh: binaries, systemd unit, tmpfiles, sysctl (mqueue). Add the
     module + overlay + udev rule only if the kernel module stays.
@@ -115,34 +115,18 @@ Build, config, deploy  [L drafts, Q reviews]
 [ ] Mark each command "real" in CLAUDE.md once it exists.
 
 Integration:
-[ ] Full pipeline under the supervisor in -S mode on the lab machine.
-    Partly 2026-11-04: test_pipeline phase 2 runs store + sampler -S under the supervisor.
-    Partly 2026-11-07: 1 h hand run (Quinn's session) on damascus, real plant-supervisor
-    -W with plant-store, plant-sampler -S and plant-ui -n (loopback), no analyzer
-    [SYNTH data]. Passed: supervisor exit 0 / EXIT clean, 0 RESTART, next_seq 367 in
-    3607 s (~361 expected, +1.7%), fds flat t=300..3600 (store 8, sampler 5, ui 6,
-    sup 7), RSS +8 KB max, /status.json 200 60/60, every data line [SYNTH] (incl. 59
-    expected MQ_FULL lines: nothing reads the queue), ring + queue cleaned up.
-    Seen: lines from different daemons can interleave on the shared stderr (one
-    sampler line was split by a supervisor BEAT0 line). Still missing: the analyzer.
-    Partly 2026-11-19 [FAKE + SYNTH] (Quinn's session, HEAD a0fa0f3): 10 min, then 1 h
-    on the lab machine, same daemons plus tests/fake_analyzer beside the supervisor
-    (push every 120 s, all +synth) and one live SSE client. 1 h: EXIT clean / exit 0,
-    0 RESTART, 360 aggs in 3600 s (360 expected) + BOOT + 6 synth presses = 367 recs,
-    0 gaps / 0 corrupt (plog_count), fds flat t=300..3600 (sup 7, store 8, sampler 5,
-    ui 8), RSS +8 KB max, /status.json 200 60/60, 31 SSE pushes, 0 ANALYZER_SILENT,
-    every data line [SYNTH]/[FAKE], 59 expected MQ_FULL. 366/367 recs SYNTH: the
-    unlabeled one is the store's real BOOT event. Log grew 11744 B/h (see KB/day, M5).
-    Still missing: the real analyzer.
-[ ] make soakcheck (1 h).
-    The 2026-11-07 hand run above is the template; the script gets rewritten when the
-    Makefile target is written (plumbing, on hold).
+[ ] Full pipeline under the supervisor in -S mode on the lab machine, with the REAL
+    analyzer (1 h runs with fake_analyzer passed 2026-11-07 / 11-19; see EVALUATION.md).
+    Known: lines from different daemons can interleave on the shared stderr.
+[ ] make soakcheck (1 h). Template: the 2026-11-19 hand run; written with the Makefile
+    target (plumbing, Larry).
 
 
 M5 (Week 15): FINAL SUBMISSION  (the TPD3 checklist at the top has the rest)
 -------------------------------
 Soak and evaluation:
-[ ] Label every replayed or synthesized result in logs, reports, and the demo.
+[ ] Demo: every replayed or synthesized result is labeled (logs and reports checked
+    2026-12-02; the demo is left, check it at the rehearsal).
 [ ] Re-read the plog size after a day of the real soak (KB/day was ticked on SYNTH data,
     276.5 KB/day, 2026-11-19).
 [ ] EVALUATION.md limitations section closes the loop on the constraints table
@@ -150,20 +134,8 @@ Soak and evaluation:
     detection, optional actuator, pressure).
 
 Documents and process:
-[ ] DESIGN.md as it ended, with a changelog of what M2 got wrong. Known fixes:
-    - Storage section: rewrite to the plog (CRC32 + seq, fsync once a minute, truncate at
-      the first bad CRC; SQLite holds config only)
-    - remove the kfifo "~3 min" claim and all plantsense.ko references (module cut)
-    - ownership map: replace with the claim-on-start rule (ruling 5)
-    - mechanism mapping: D + E only
-    - diagram/text: ring is 32 B x 64 slots; add the LED to the interface
-    - button/relay rows: match the scope decision
-    - AI-use plan: expand it (what Claude is and isn't used for; how the no-network
-      boundary stays visible in the tree; NTP is OS-level time sync, not product code)
-    Partly 2026-11-14 (Quinn's session): every known fix above is in DESIGN.md
-    (changelog rows 1-11, diagram notes, storage, ownership, AI-use), plus row 12 and
-    the Test duration row for replay as built (~640x ceiling). To tick: the analyzer
-    sections as built, once plant-analyzer exists.
+[ ] DESIGN.md: analyzer sections as built, once plant-analyzer exists (every other
+    M2 fix is in, changelog rows 1-12).
 
 
 M6 (Weeks 15-16): DEMO DAY
@@ -182,11 +154,6 @@ FOR LARRY: proto.h QUESTIONS  (moved from the UI section 2026-11-09; proto.h is 
     still accepts would look "recovered" every 150 s. Options: the snapshot's
     data_age_s / PM_RS_STALE carries the truth (UI shows the age), or the UI stays
     SILENT until a PERIODIC or EVENT push arrives.  (new)
-    Related, fixed 2026-11-11 (Quinn's session, plant-ui only): that instant SNAPSHOT
-    could fold silent -> recovered into one dashboard message, so the page never showed
-    the silence (21/264 lost in a parallel run; test_ui failed at :711 twice). T2 now
-    waits until T4 has sent the silence before reconnecting: 0/264 lost. The question
-    above (should a SNAPSHOT clear silence at all) is still open.
 
 
 FOR LARRY: REPLAY AND REVIEWS  (added 2026-11-14 by Quinn's session)
@@ -332,120 +299,3 @@ From M6 (demo day):
     SENSOR_FAULT log line.
 [ ] Optional, no points: The Reach (a week with the real user).
 [ ] Stretch / deferred: I2C OLED screen (stretch; dashboard is no longer deferred).
-
-
-Decisions and rulings (moved from BEFORE M3, 2026-10-24):
-- Pin the exact parts and buses (see the confirmed table above).  (changed)
-- One plant, one soil probe, one ADC channel. Claims limited to "percent of this pot's
-    range"; no comparing pots with different soil.  (changed)
-- Button is in scope (GPIO27). Relay/pump is OPTIONAL and may be dropped if time runs
-    short; the core claim is the reminder, not auto-watering.  (changed)
-- Graded mechanisms: D (crash-consistent log, plant-store) and E (supervisor + hardware
-    watchdog).  (changed)
-- Supervisor timing: heartbeat 1 Hz, restart after 5 s silence, 15 s hw watchdog, pet
-    every 10 s.  (changed; backoff and give-up rule: see "Supervisor policy" below)
-- Species profiles: hand-built table of common houseplants + garden plants from care
-    guides, coarse bands only. species_seed.sql has 10 rows (planned ~15; checked
-    2026-10-28).  (changed)
-- Conflict 1: kernel module cut; A, B, F not claimed.  (ruled 2026-10-24)
-- LED kept, alongside the dashboard + plantctl.  (ruled 2026-10-24)
-- LED on GPIO17 (physical pin 11, GND pin 9, ~330 ohm series). plant-ui T1 drives it.
-    Patterns (ruled 2026-10-24):
-      OK                         50 ms blip every 10 s (dark never means fine)
-      NOT_READY                  50 ms blip every 2 s
-      WATER_SOON                 1 s on / 1 s off
-      WATER_NOW                  solid on
-      OVERWATERED, ENV_WARNING   double blip every 3 s ("check the dashboard")
-      SENSOR_FAULT, storage fault, analyzer silent > 150 s   5 Hz fast blink
-      SYNTH/REPLAY data          three quick blips every 30 s on top of the pattern
-- Ring vs log record (ruled 2026-10-24): keep the 32 B plog_rec; replace its 16 B
-    ps_sample payload with a 16 B 10 s aggregate:
-      u32 mono_s, u16 boot, u16 soil (0.01 % of range), u16 soil_spread (max-min),
-      s16 temp (0.01 C), u16 rh (0.01 %), u8 flags (SYNTH/REPLAY/TIME_UNSYNCED/
-      soil-invalid/bme-invalid), u8 n (1 Hz reads in the window)
-    Sampler pushes the whole 32 B record into the ring with seq/crc zero; the store
-    stamps seq + magic + crc and appends. 8640 rec/day x 32 B = 276 KB/day.
-    Wall time comes from CLOCK_SYNCED offset markers, not per record.
-- CLAUDE.md + DESIGN.md updated to the rulings.  (2026-10-24)
-- Pressure is NOT logged: the 16 B aggregate has no room (record ruling).  (ruled 2026-10-24)
-- Ownership is claim-on-start: commit the claim, then work (ruling 5).  (ruled 2026-10-24)
-- plantmon_uapi.h ioctls: dropped (module cut). The PS_F_* flags may still live there.
-- Removed kernel/, 99-plantsense.rules, plantsense.conf, the overlay; stripped the
-    uapi ioctl TODO. One commit, both agreed.  (2026-10-24)
-- Record change: 16 B pm_agg (10 s aggregate) + pm_gap in a 32 B plog_rec, now in
-    plantmon_uapi.h (stdint types); ring slots are plog_rec, 64 slots; plog_append takes
-    records and stamps crc/magic/seq. Tests ported (seq in mono_s) + payload round-trip
-    test added.  (2026-10-24)
-- proto.h UDS proposal reworked to subscribe/push; the 5 open items answered (analyzer
-    decides "soon", ruled LED table, one plant, names in the message, 0.01 units).  (2026-10-24)
-- Analyzer numbers (Larry confirms): W = 12 h (or since watering);
-    forecast needs 3 h since watering and >= 80 % valid aggregates; "soon" N = 24 h;
-    watering jump = +10 points over the 5 min minimum.  (2026-10-24) Decided only: not
-    in plantmon.conf or any code yet (see the M4 config item).
-- Supervisor policy (Larry confirms): backoff 0/1/2/4/8/16/30 s, reset after 5 min
-    healthy; 10 failures in 10 min -> GIVE_UP, then one try every 10 min; no reboot for
-    child failures; hardware watchdog only, no systemd WatchdogSec.  (2026-10-24)
-- Sampler calibration: plants.db calibration table, read-only at start + SIGHUP.
-    range = outside dry..wet +/- 5 % of span; flat = min == max over one 10 s window
-    (ruled 2 windows; the code and DESIGN.md use one); no usable row -> exit 1 at start
-    (-v: bring-up with the ring off). The ruled "PS_F_SOIL_INVALID reason=uncalibrated"
-    was not built.  (2026-10-24, matched to the code 2026-10-28)
-- proto.h mq summary: 8 B doorbell (next_seq low 32, appended count, store_status with
-    PM_STORE_F_IO_FAULT, version); analyzer reads new records from the log.  (2026-10-24)
-- proto.h UDS push: real structs (pm_status 160 B, kind/state/reason enums, sensor and
-    fault bits, PM_UDS_PATH, 4 clients, 150 s silence).  (2026-10-24)
-- ring.h lifecycle: sampler creates if missing (magic written last), reuses if valid,
-    replaces if wrong layout; store attaches; supervisor unlinks on clean shutdown.
-    RING_MAGIC bumped to "PMR2" for the 32 B slots.  (2026-10-24)
-- mq: /plantmon-summary, depth 8, msgsize 8, O_CREAT on both sides, non-blocking send;
-    defaults suffice, so 90-plantmon-mqueue.conf documents why it sets nothing.  (2026-10-24)
-- schema.sql: no relay/button tables (plants.db is config only); stale ps_sample comment
-    fixed. Button presses go in the log instead: PLOG_F_EVENT + pm_event (GPIO
-    timestamp_ns for eval #7) in plantmon_uapi.h, covered by test_payload_roundtrip.  (2026-10-24)
-- CLAUDE.md: product line; User (both memo users as examples); exact parts/buses;
-    Board = Pi 5 (confirm driver names via dmesg). Ownership names and the duplicate
-    "# other" branch rule were already fixed.  (2026-10-24)
-- Memos: dated note on top of each (text unchanged): both users kept as examples of
-    one project, plus what changed since M1.  (2026-10-24)
-
-PARTS AND BUSES: CONFIRMED (from the M2 doc)
----------------------------------------------
-Soil probe     Gikfun EK1940 capacitive probe, analog, read through the ADS1115
-ADS1115 ADC    I2C 0x48, polled single-shot; ALERT/RDY pin NOT wired (no ADC interrupt line)
-BME280         I2C 0x76 (chip ID 0x60), temp + humidity, pressure optional, ~0.2 Hz
-I2C bus        /dev/i2c-1, 100 kHz, stock i2c-dev + i2c-bcm2835
-Button         GPIO27, input, edge events (<= ~10/day)             "I watered it"
-Relay + pump   GPIO22, output, OPTIONAL, <= 4 sets/day, forced off after 30 s
-Watchdog       bcm2835_wdt, /dev/watchdog, 15 s timeout, supervisor pets every 10 s
-Storage        microSD, ext4
-LED GPIO       GPIO17 (physical pin 11), ~330 ohm series (ruled 2026-10-24).
-Board          Raspberry Pi 5 (decided 2026-10-24). The driver names above (i2c-bcm2835,
-               bcm2835_wdt) are Pi 4-era; confirm the Pi 5 names from dmesg.
-
-
-WHERE THE M2 DOC CONTRADICTS ITSELF: RULINGS (2026-10-24)
-----------------------------------------------------------
-1. Kernel module: CUT. Stock drivers only; the sampler reads I2C itself (ioctl I2C_RDWR
-   on /dev/i2c-1). Graded mechanisms are D + E only; A, B, F are not claimed (the shm
-   ring stays as plumbing, not as mechanism F). Consequences:
-   - strike failure-table rows for plantsense.ko, kfifo, ALERT/RDY
-   - strike the plantmon_uapi.h ioctls and the "Kernel drivers" ownership line
-   - eval #1: timestamp in the sampler T1 with CLOCK_MONOTONIC
-   - eval #7: "kernel timestamp" = the GPIO chardev line-event timestamp_ns
-   - kernel/, system/99-plantsense.rules, system/plantsense.conf, the overlay: remove
-     (separate commit, both agree)
-2. Interrupts: follows from 1. No ALERT/RDY IRQ; delete that failure row. The GPIO27
-   button edge is the only event input, and it is not a graded mechanism.
-3. Data path: the DIAGRAM wins. sampler -> shm ring -> store -> mq (8 B) -> analyzer.
-   The analyzer only sees records that are already durable, so the live stream and the
-   startup rebuild from the log agree. Ring record = 32 B 10 s aggregate (0.1 Hz), with
-   64 slots (~10 min of buffer), NOT the doc's 8 slots (80 s). This replaces the current
-   ring.h (1024 x 16 B ps_sample): a contract change, both review.
-4. UI: dashboard on :8080 (LAN only) + UDS push client + plantctl, AND keep the LED.
-   Still need: an LED GPIO pin and a pattern table (see open items).
-5. Ownership: claim-on-start. Nobody owns an unstarted subsystem. To take one: commit
-   the claim (name it in CLAUDE.md / this list, "M<n>: claim <subsystem>"), then start
-   work. The claimer is the default expert at the defense; both must still be able to
-   explain it. Update the DESIGN.md ownership map to say this.
-6. Storage text: fix the doc, not the code. Rewrite to the plog (CRC32 + seq, fsync once
-   a minute, truncate at the first bad CRC; SQLite holds config only). On the M5 list.
