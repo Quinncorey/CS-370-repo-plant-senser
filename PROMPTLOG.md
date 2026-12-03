@@ -1,3 +1,82 @@
+## 2026-09-24 (M1): Larry's session: picking the menu mechanisms
+- Started by asking what kills plants besides watering and temperature (light,
+  nutrients, pests, root rot, humidity), to see what else the device could watch.
+- Then pasted the Section 3.2 menu and asked which two best fit a plant sensor.
+  Claude read the project files first and recommended D (crash-consistent storage
+  layer) and E (multi-process architecture): the forecast needs a moisture/temperature/
+  humidity history that survives a power cut (D), and one failed sensor or daemon
+  should degrade the system, not crash it (E). D + E is the pair the team ruled on.
+- Transcripts in transcripts/larry/M1/ (4530d547, fdd962a0).
+
+## M2 (2026-10-23): Larry's sessions: design doc sections
+- Mechanism mapping: my first draft named the mechanisms but not the component or a
+  justification from the user's needs. Claude pointed out each item was missing two
+  of the three parts; with the architecture diagram, D became plant-store (CRC32 +
+  sequence numbers, fsync to microSD) and E the supervised daemons.
+- Architecture diagram: I had Claude swap the SHT31 for the BME280 (I2C 0x76; read
+  changed 6 B -> 8 B) and add the Gikfun EK1940 capacitive probe. Checked that the D/E
+  paragraphs still held after the swap (they did); the pressure point was folded into D.
+  That diagram still showed the kernel module (badges A and B), which was cut later.
+- Failure-mode table: Claude built it from the diagram's components (how it fails, how
+  it's detected, what the system does, what the log shows). The log lines were
+  suggested formats, to be renamed to whatever the code actually writes.
+- Evaluation plan, Claude's correction: I wrote "we will measure temperature, soil
+  moisture and pressure". Claude said that is what the device measures, not how we
+  evaluate the system; each measurement needs a method and a target.
+- AI-use plan: my two lines ("use Claude to write the code, not in the code"; use it for
+  process work) were turned into a clearer plan that keeps the Section 3.3 boundary.
+- Transcript: transcripts/larry/M2/conversation.jsonl.
+
+## M2-M3 (to 2026-12-02): Larry's sessions: getting the sensors working on the Pico 2 W
+- Plan from the start of hardware work: the Pi 5 has no analog inputs, so the sensors go
+  on the Pico 2 W (BME280 on I2C0, GP4 SDA / GP5 SCL; soil probe on GP26/ADC0), and the
+  Pico sends readings to the Pi over USB. Test programs were written in C (Pico SDK),
+  built and flashed from the Pi over SSH, output read with minicom.
+- Evidence and faults found, one at a time (I2C scan "nothing found" each time):
+  - the BME280 had no header pins soldered; it was resting on the breadboard;
+  - the SDA (yellow) wire was in the ground row;
+  - the I2C jumpers were in rows 14/15 (GP10/GP11), not GP4/GP5;
+  - the BME280 was mounted upside down, which reversed its pin order;
+  - a loose connection: the "BME280 not found" error went away when I touched or tilted
+    the sensor.
+  The soil probe worked throughout: about 2.81-2.85 V in dry air, and it dropped when wet
+  (one reading at 1.97 V).
+- Claude's misses, each caught when the result didn't match:
+  - it placed Pico pin 38 wrong (third from the bottom instead of the top) and then
+    corrected it;
+  - it gave `bus_scan` as the pico-examples target; the real name is `i2c_bus_scan`;
+  - it sent me to a `bme280_i2c` example that doesn't exist (pico-examples only has
+    `bmp280_i2c`); I said I wanted the BME, so it wrote a BME280 test instead;
+  - its test printed the I2C scan once at boot, before minicom connected, so nothing
+    showed; fixed by waiting for stdio_usb_connected();
+  - Thonny ran my MicroPython on the Pi's own Python ("No module named 'machine'"),
+    not on the Pico.
+- Setup mistakes on my side: running cmake/scp from the wrong folder or on the Pi
+  instead of the laptop, and copying the .uf2 to /mnt/pico when the Pico was already
+  auto-mounted at /media/lornelas06/RP2350.
+- Transcripts: transcripts/larry/M2/pico_breadboard_conversation.jsonl and
+  transcripts/larry/M3/ (bme280_troubleshooting, conversation (1)-(4), pico_bme280,
+  pico_breadboard (1)-(3), sensor-debug-transcript).
+
+## M3 (2026-10-26): Larry's session: the Pico as an ADS1115 emulator
+- Asked how to get the sensor data into storage. Claude found the path already in the
+  repo (plant-sampler -> shm ring -> plant-store) but its wiring diagram assumed an
+  ADS1115 and a button, which we don't have. Without a button the sampler just never
+  sees a press; the missing ADS1115 was the real problem.
+- Claude's options: buy an ADS1115, or make the Pico act as one. It wrote firmware
+  (pico-ads1115-emu) so the Pico answers at I2C 0x48 like an ADS1115, with the soil
+  probe on its ADC and the BME280 on the Pi's bus, so the Pi code would not change.
+- Evidence: the firmware built and ran (minicom showed ads_code=0, expected with no
+  request yet). On the Pi, i2c is on (dtparam=i2c_arm=on, /dev/i2c-1 exists, gpiochip0
+  with 54 lines), pinctrl get 2,3 showed both lines a3 / hi, but i2cdetect -y 1 was
+  empty. With a debug print added, the Pico read sda=0 scl=0 on every line, so neither
+  wire from the Pi reached GP4/GP5 (suspected unsoldered Pico headers).
+- Also needed on the Pi: sudo apt install sqlite3 libsqlite3-dev (the sampler failed to
+  build on a missing sqlite3.h).
+- Status: never got the Pico to show up at 0x48. Replaced by option B in the 2026-12-02
+  entry below (the Pico sends readings over USB and the sampler reads them).
+- Transcript: transcripts/larry/M3/plant_storage_conversation.jsonl.
+
 ## 2026-10-24: Quinn's session: store mq doorbell (needs Larry's review)
 - plant-store now sends one 8 B pm_mq_summary after every successful plog_append.
 - Quinn's ruling: any mq_send failure, EAGAIN included, exits the store with 2 (supervisor
@@ -167,3 +246,59 @@
 ## 2026-12-24: Quinn's session: partner check
 
 ## 2026-12-24: Quinn's session: handware issue
+- Commit: pending (Quinn commits).
+
+## 2026-12-02: Larry's session: first run on the Pi 5, sensors not on the Pi's I2C bus
+- First time the repo ran on the Raspberry Pi 5. I asked Claude for exact commands to
+  build and run it there (setup, make test, trial plants.db, calibration, full system,
+  systemd service). Claude flagged up front that nothing had run on a Pi yet and that
+  plant-analyzer is still a stub, so the dashboard can only show fake_analyzer's status.
+  The steps were moved into a Claude Doc so I could open them from the Pi's browser.
+- Evidence (real output, pasted from the Pi): plant-sampler -v started fine
+  (calibration loaded, ring created, gpiochip0, button=ok) but logged
+  SENSOR_FAULT bme280 reason=nack, ADC_TIMEOUT err=Remote I/O error, I2C_BUS_STUCK, and
+  I2C_RECOVERY failed every 10 ticks; soil=missing on all 85 ticks. I stopped it with
+  Ctrl-Z, which only paused it; Claude pointed out it was still running (kill %1).
+- Follow-up evidence: i2cdetect -y 1 showed an empty grid (no 0x48, no 0x76), and
+  pinctrl get 2,3 showed SDA and SCL both pu | hi, so the bus was not actually stuck;
+  the stuck message was a side effect of the sampler's retries. Nothing answers on
+  /dev/i2c-1 at all.
+- Claude's first read was a wiring fault (power, breadboard rails, wrong header row,
+  SDA/SCL swapped) and it suggested a single-board test. I pushed back: every sensor had
+  already given real data in our local test, so the parts work.
+- Real cause: our hardware is a Pico 2 W + Pi 5 + BME280 + capacitive soil sensor v1.2.
+  The sensors are wired to the Pico (it has its own ADC for the soil probe), not to the
+  Pi. The repo's sampler assumes both sensors sit on the Pi's own I2C bus with an
+  ADS1115 at 0x48 in front of the soil probe (as CLAUDE.md and the M2 doc say). There is
+  no code for a Pico in between, so the Pi's bus really is empty. Not a code bug in the
+  sampler; a mismatch between the design and the board we actually have.
+- Two options Claude gave:
+  A. Wire the BME280 to Pi pins 1/6/3/5 and add an ADS1115 for the soil probe. No code
+     change, but we'd need an ADS1115.
+  B. Keep the Pico as the sensor reader: it prints one fixed-format line per second over
+     USB (e.g. T=22.4 H=41.0 P=840.2 SOIL=31250), and plant-sampler gets an option like
+     -P /dev/ttyACM0 to read those lines instead of I2C. Estimate ~200-300 lines:
+     Pico program ~40-60 (MicroPython), new serial reader in C ~100-150 (raw mode,
+     non-blocking, Pico unplugged or silent for a few seconds = SENSOR_FAULT), sampler
+     main ~20-40 changed, Makefile + a parser unit test ~50. Button and LED stay on the
+     Pi's GPIO, which already works.
+- Decision: we're going with option B. It matches the hardware we actually have (the
+  sensors already work through the Pico), and it needs no ADS1115.
+- How we're changing things:
+  - First check whether the Pico's data already reaches the Pi:
+    ls /dev/ttyACM* and cat /dev/ttyACM0.
+  - Plan first, then code in chunks, each shown and approved. plantmon/sampler/ is
+    Quinn's claim, so the sampler change needs Quinn's OK (or a claim handoff) and
+    Quinn's review; the Makefile change is my plumbing.
+  - Nothing downstream changes: store, supervisor, ui, ring and database only see
+    readings from the sampler. The ring/uapi formats stay as they are.
+  - The Pico's ADC scale differs from the ADS1115, so the soil probe gets recalibrated
+    (dry air vs. glass of water) once it runs.
+  - CLAUDE.md, DESIGN.md and the architecture diagram still say ADS1115 on I2C 0x48;
+    they need updating to the Pico path (CLAUDE.md edit shown first, per the rules).
+  - Until then, -S runs the rest of the system on synthesized data, labeled [SYNTH].
+- Open: the ttyACM0 check, the Pico's output line format, and Quinn's OK on the
+  sampler change. Nothing has been committed from this session.
+- Transcripts: transcripts/larry/M4/plantmon-pi-conversation.jsonl and the Claude Code
+  session aadf0e94. Claude first copied aadf0e94 into transcripts/quinn/M4/ because the
+  git commits on that machine are Quinn's; I corrected it to Larry's folder.
