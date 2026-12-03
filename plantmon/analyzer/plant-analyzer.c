@@ -45,7 +45,9 @@
  *
  * Flags of every record used are OR'd into each push, and log lines carry
  * [SYNTH]/[REPLAY] after the first such record, so made-up data stays labeled.
- * SIGHUP: reload plants.db; on failure keep the old profile (PROFILE_LOAD_FAILED).
+ * SIGHUP: reload plants.db. Success: PROFILE_RELOADED, a model pass, and an EVENT push
+ * if the state or the plant's name changed. Failure: the profile in use is kept,
+ * PROFILE_LOAD_FAILED using=previous (or using=default if none ever loaded).
  * Exit codes: 0 clean (SIGTERM/SIGINT, or the supervisor is gone), 1 startup failure,
  * 2 runtime failure.
  */
@@ -101,6 +103,7 @@ struct analyzer {
 	struct model_params params;
 	struct model_profile profile;
 	char plant_name[PM_NAME_LEN], species[PM_NAME_LEN];
+	int profile_from_db;  /* 0: running on default_profile */
 	struct model_out out; /* newest model pass */
 	int have_out;
 	int button;           /* a PM_EV_BUTTON arrived since the last push decision */
@@ -542,6 +545,25 @@ static void after_pass(struct analyzer *a, int changed)
 
 /* --- loop handlers --- */
 
+/* SIGHUP: reload plants.db; keep what we have on failure. */
+static void on_reload(struct analyzer *a)
+{
+	char old_name[PM_NAME_LEN], old_species[PM_NAME_LEN];
+	int renamed;
+
+	logmsg("SIGHUP: reloading %s", a->db_path);
+	memcpy(old_name, a->plant_name, sizeof(old_name));
+	memcpy(old_species, a->species, sizeof(old_species));
+	if (profile_load(a) != 0) {
+		logmsg("PROFILE_LOAD_FAILED using=%s", a->profile_from_db ? "previous" : "default");
+		return;
+	}
+	a->profile_from_db = 1;
+	logmsg("PROFILE_RELOADED");
+	renamed = strcmp(old_name, a->plant_name) != 0 || strcmp(old_species, a->species) != 0;
+	after_pass(a, model_pass(a) || renamed);
+}
+
 static void on_signal(struct analyzer *a)
 {
 	struct signalfd_siginfo si;
@@ -549,7 +571,7 @@ static void on_signal(struct analyzer *a)
 
 	while ((n = read(a->sig_fd, &si, sizeof(si))) == (ssize_t)sizeof(si)) {
 		if (si.ssi_signo == SIGHUP) {
-			logmsg("SIGHUP: reload not implemented yet (step A5)");
+			on_reload(a);
 		} else {
 			logmsg("signal %u: shutting down", si.ssi_signo);
 			a->stop = 1;
@@ -719,7 +741,9 @@ int main(int argc, char **argv)
 		close(a.sig_fd);
 		return 1;
 	}
-	if (profile_load(&a) != 0)
+	if (profile_load(&a) == 0)
+		a.profile_from_db = 1;
+	else
 		logmsg("PROFILE_LOAD_FAILED using=default");
 	win_init(a.win);
 	if (read_log(&a, 0) == 0)
