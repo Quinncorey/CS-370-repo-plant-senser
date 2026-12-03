@@ -43,6 +43,9 @@
 #define _GNU_SOURCE  /* signalfd, timerfd */
 
 #include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <mqueue.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -56,7 +59,9 @@
 
 #include "heartbeat.h"
 #include "plantmon_uapi.h"
+#include "plog.h"
 #include "proto.h"
+#include "window.h"
 
 #define DEFAULT_DIR  "/var/lib/plantmon/log"
 #define DEFAULT_DB   "/var/lib/plantmon/plants.db"
@@ -64,16 +69,27 @@
 struct analyzer {
 	const char *dir, *mq_name, *sock_path, *db_path;
 	int sig_fd, tick_fd;
-	unsigned label;   /* PS_F_SYNTH | PS_F_REPLAY of the newest record, for log lines */
+	mqd_t mq;
+	struct window *win;
+	int log_ok;           /* the log could be read at least once */
+	int log_fail_logged;  /* LOG_UNREADABLE already said (once per outage) */
+	uint64_t bad_segs;    /* sealed segments skipped as corrupt */
+	uint64_t bad_msgs;    /* doorbells with the wrong size or version */
+	uint8_t store_status; /* PM_STORE_F_* from the newest doorbell */
+	uint64_t last_new_ns; /* our CLOCK_MONOTONIC when the newest aggregate arrived */
 	int stop, rc;
 };
+
+static struct window window;  /* 138 KB: static, not on the stack */
 
 /* --- logging: one whole line per write(), like the other daemons --- */
 
 #define LOG_LINE_MAX 512
 _Static_assert(LOG_LINE_MAX <= 4096, "a log line must fit in PIPE_BUF");
 
-static unsigned log_label;  /* copy of analyzer.label; the loop is the only thread */
+/* [SYNTH]/[REPLAY] on every line once the newest record carries them; lines before
+ * the first record carry no data and stay unlabeled. The loop is the only thread. */
+static unsigned log_label;
 
 static const char *label_tag(void)
 {
@@ -171,6 +187,84 @@ static int tick_setup(void)
 	return fd;
 }
 
+static uint64_t now_ns(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+}
+
+/* Opens (creating if needed) the doorbell queue; refuses attrs that don't match proto.h. */
+static mqd_t mq_setup(const char *name)
+{
+	struct mq_attr want = { .mq_maxmsg = PM_MQ_DEPTH, .mq_msgsize = PM_MQ_MSGSIZE }, got;
+	mqd_t q = mq_open(name, O_RDONLY | O_CREAT | O_NONBLOCK | O_CLOEXEC, 0660, &want);
+
+	if (q == (mqd_t)-1) {
+		logmsg("mq_open %s: %s", name, strerror(errno));
+		return q;
+	}
+	if (mq_getattr(q, &got) != 0) {
+		logmsg("mq_getattr %s: %s", name, strerror(errno));
+		goto bad;
+	}
+	if (got.mq_maxmsg != PM_MQ_DEPTH || got.mq_msgsize != (long)PM_MQ_MSGSIZE) {
+		logmsg("mq %s: depth %ld msgsize %ld, want %d/%zu",
+		       name, got.mq_maxmsg, got.mq_msgsize, PM_MQ_DEPTH, PM_MQ_MSGSIZE);
+		goto bad;
+	}
+	return q;
+bad:
+	if (mq_close(q) != 0)
+		logmsg("mq_close: %s", strerror(errno));
+	return (mqd_t)-1;
+}
+
+/*
+ * Reads every record after our cursor (from seq 0 on the first call) into the
+ * window. live = 0 for the startup rebuild: fit restarts are counted, not logged
+ * one by one. 0, or -1: the log can't be opened (we stay up; the store owns it).
+ */
+static int read_log(struct analyzer *a, int live)
+{
+	struct window *w = a->win;
+	uint64_t aggs_before = w->aggs;
+	struct plog_iter *it;
+	struct plog_rec r;
+	int n;
+
+	it = plog_iter_open(a->dir, w->have_seq ? w->next_seq : 0);
+	if (!it) {
+		if (!a->log_fail_logged)
+			logmsg("LOG_UNREADABLE dir=%s: %s", a->dir, strerror(errno));
+		a->log_fail_logged = 1;
+		return -1;
+	}
+	if (a->log_fail_logged)
+		logmsg("LOG_READABLE dir=%s", a->dir);
+	a->log_fail_logged = 0;
+	a->log_ok = 1;
+
+	while ((n = plog_iter_next(it, &r)) != 0) {
+		enum win_reset why;
+
+		if (n < 0) {  /* corrupt record in a sealed segment: the iterator moved on */
+			a->bad_segs++;
+			logmsg("LOG_CORRUPT_SEGMENT skipped (total %" PRIu64 ")", a->bad_segs);
+			continue;
+		}
+		why = win_add(w, &r);
+		log_label = w->newest_flags & (PS_F_SYNTH | PS_F_REPLAY);
+		if (live && why != WIN_RS_NONE)
+			logmsg("FIT_RESET reason=%s seq=%" PRIu64, win_reset_name(why), r.seq);
+	}
+	plog_iter_close(it);
+	if (w->aggs != aggs_before)
+		a->last_new_ns = now_ns();
+	return 0;
+}
+
 /* --- loop handlers --- */
 
 static void on_signal(struct analyzer *a)
@@ -216,12 +310,44 @@ static void on_tick(struct analyzer *a)
 	}
 }
 
+/* Drains every queued doorbell, then reads what the log gained. */
+static void on_doorbell(struct analyzer *a)
+{
+	struct pm_mq_summary m;
+	ssize_t n;
+	int rang = 0;
+
+	while ((n = mq_receive(a->mq, (char *)&m, sizeof(m), NULL)) >= 0 || errno == EINTR) {
+		if (n < 0)
+			continue;
+		if (n != (ssize_t)sizeof(m) || m.version != PM_MQ_VERSION) {
+			if (a->bad_msgs++ == 0)
+				logmsg("MQ_BAD len=%zd version=%u (further ones counted, not logged)",
+				       n, n >= (ssize_t)sizeof(m) ? m.version : 0u);
+			continue;
+		}
+		if ((m.store_status ^ a->store_status) & PM_STORE_F_IO_FAULT)
+			logmsg("STORE_FAULT %s", (m.store_status & PM_STORE_F_IO_FAULT) ? "on" : "off");
+		a->store_status = m.store_status;
+		rang = 1;
+	}
+	if (errno != EAGAIN) {
+		logmsg("mq_receive: %s", strerror(errno));
+		a->stop = 1;
+		a->rc = 2;
+		return;
+	}
+	if (rang)
+		read_log(a, 1);
+}
+
 static int run(struct analyzer *a)
 {
-	enum { P_SIG, P_TICK, P_N };
+	enum { P_SIG, P_TICK, P_MQ, P_N };
 	struct pollfd pfd[P_N] = {
 		[P_SIG]  = { .fd = a->sig_fd,  .events = POLLIN },
 		[P_TICK] = { .fd = a->tick_fd, .events = POLLIN },
+		[P_MQ]   = { .fd = (int)a->mq, .events = POLLIN },  /* an mqd_t is an fd on Linux */
 	};
 
 	while (!a->stop) {
@@ -235,6 +361,8 @@ static int run(struct analyzer *a)
 			on_signal(a);
 		if (!a->stop && pfd[P_TICK].revents)
 			on_tick(a);
+		if (!a->stop && pfd[P_MQ].revents)
+			on_doorbell(a);
 	}
 	return a->rc;
 }
@@ -254,7 +382,8 @@ int main(int argc, char **argv)
 {
 	struct analyzer a = {
 		.dir = DEFAULT_DIR, .mq_name = PM_MQ_NAME, .sock_path = PM_UDS_PATH,
-		.db_path = DEFAULT_DB, .sig_fd = -1, .tick_fd = -1,
+		.db_path = DEFAULT_DB, .sig_fd = -1, .tick_fd = -1, .mq = (mqd_t)-1,
+		.win = &window,
 	};
 	int opt, hb, rc;
 
@@ -290,14 +419,33 @@ int main(int argc, char **argv)
 	logmsg("started: log %s, queue %s, socket %s, db %s",
 	       a.dir, a.mq_name, a.sock_path, a.db_path);
 
+	/* Queue before the rebuild: doorbells rung meanwhile wait in it, not lost. */
+	a.mq = mq_setup(a.mq_name);
+	if (a.mq == (mqd_t)-1) {
+		close(a.tick_fd);
+		hb_close();
+		close(a.sig_fd);
+		return 1;
+	}
+	win_init(a.win);
+	if (read_log(&a, 0) == 0)
+		logmsg("MODEL_RELOADED records=%" PRIu64 " aggs=%" PRIu64 " events=%" PRIu64
+		       " gap_recs=%" PRIu64 " fit_resets=%" PRIu64 " held=%zu fit=%zu next_seq=%" PRIu64,
+		       a.win->recs, a.win->aggs, a.win->events, a.win->gap_recs, a.win->resets,
+		       win_len(a.win), win_fit_len(a.win), a.win->have_seq ? a.win->next_seq : 0);
+	else
+		logmsg("NOT_READY: no log yet, waiting for the store's doorbell");
+
 	rc = run(&a);
 
+	if (mq_close(a.mq) != 0)  /* no unlink: the supervisor owns that */
+		logmsg("mq_close: %s", strerror(errno));
 	if (close(a.tick_fd) != 0)
 		logmsg("close timerfd: %s", strerror(errno));
 	if (hb_close() != 0)
 		logmsg("close heartbeat fd: %s", strerror(errno));
 	if (close(a.sig_fd) != 0)
 		logmsg("close signalfd: %s", strerror(errno));
-	logmsg("exit %d", rc);
+	logmsg("exit %d (next_seq %" PRIu64 ")", rc, a.win->have_seq ? a.win->next_seq : 0);
 	return rc;
 }
