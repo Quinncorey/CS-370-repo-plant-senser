@@ -16,7 +16,9 @@
  *   timerfd    1 s tick: heartbeat + a model pass; every 60th tick also logs a MODEL
  *              line and sends the PERIODIC push
  *   mq fd      doorbell -> read new records from the log, then a model pass
- *   UDS        listener + up to PM_UDS_MAX_CLIENTS subscribers    (step A4)
+ *   UDS        listener + up to PM_UDS_MAX_CLIENTS subscribers. Clients never write:
+ *              readable means hung up (or broke the rule) -> closed. Sends are
+ *              MSG_DONTWAIT; a client whose send fails is dropped and reconnects.
  * The heartbeat only beats from the loop, so a stuck loop stops beating and the
  * supervisor restarts us. No locks: nothing is shared between threads.
  *
@@ -62,7 +64,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <sys/socket.h>
 #include <sys/timerfd.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include "heartbeat.h"
@@ -99,6 +103,9 @@ struct analyzer {
 	char plant_name[PM_NAME_LEN], species[PM_NAME_LEN];
 	struct model_out out; /* newest model pass */
 	int have_out;
+	int button;           /* a PM_EV_BUTTON arrived since the last push decision */
+	int listen_fd;
+	int cl[PM_UDS_MAX_CLIENTS];  /* subscribers, -1 = free slot */
 	unsigned ticks;
 	int stop, rc;
 };
@@ -281,6 +288,8 @@ static int read_log(struct analyzer *a, int live)
 		log_label = w->newest_flags & (PS_F_SYNTH | PS_F_REPLAY);
 		if (live && why != WIN_RS_NONE)
 			logmsg("FIT_RESET reason=%s seq=%" PRIu64, win_reset_name(why), r.seq);
+		if (live && why == WIN_RS_BUTTON)
+			a->button = 1;
 	}
 	plog_iter_close(it);
 	if (w->aggs != aggs_before)
@@ -392,6 +401,145 @@ static int model_pass(struct analyzer *a)
 	return 1;
 }
 
+/* --- status push (proto.h) --- */
+
+static void status_fill(const struct analyzer *a, uint8_t kind, struct pm_status *st)
+{
+	const struct model_out *o = &a->out;
+
+	memset(st, 0, sizeof(*st));
+	st->magic = PM_STATUS_MAGIC;
+	st->version = PM_STATUS_VERSION;
+	st->kind = kind;
+	st->state = o->state;
+	st->reason = o->reason;
+	st->sensors_ok = o->sensors_ok;
+	st->faults = o->faults;
+	st->flags = o->flags;
+	st->soil = o->soil;
+	st->temp = o->temp;
+	st->rh = o->rh;
+	st->drying_rate = o->drying_rate;
+	st->time_to_threshold_s = o->time_to_threshold_s;
+	st->data_age_s = data_age_s(a);
+	snprintf(st->plant_name, sizeof(st->plant_name), "%s", a->plant_name);
+	snprintf(st->species, sizeof(st->species), "%s", a->species);
+}
+
+static void client_close(struct analyzer *a, int i, const char *why)
+{
+	logmsg("CLIENT_GONE slot=%d reason=%s", i, why);
+	if (close(a->cl[i]) != 0)
+		logmsg("close client: %s", strerror(errno));
+	a->cl[i] = -1;
+}
+
+/* One push to one client; a failed send drops it (proto.h: never block on a client). */
+static void send_one(struct analyzer *a, int i, uint8_t kind)
+{
+	struct pm_status st;
+	ssize_t n;
+
+	status_fill(a, kind, &st);
+	n = send(a->cl[i], &st, sizeof(st), MSG_DONTWAIT | MSG_NOSIGNAL);
+	if (n == (ssize_t)sizeof(st))
+		return;
+	client_close(a, i, n < 0 ? strerror(errno) : "short send");
+}
+
+static void push_all(struct analyzer *a, uint8_t kind)
+{
+	for (int i = 0; i < PM_UDS_MAX_CLIENTS; i++)
+		if (a->cl[i] >= 0)
+			send_one(a, i, kind);
+}
+
+/* Listening SOCK_SEQPACKET socket at a->sock_path (a stale file is replaced), or -1. */
+static int listen_setup(const char *path)
+{
+	struct sockaddr_un addr = { .sun_family = AF_UNIX };
+	int fd;
+
+	if (strlen(path) >= sizeof(addr.sun_path)) {
+		logmsg("socket path too long (max %zu bytes): %s", sizeof(addr.sun_path) - 1, path);
+		return -1;
+	}
+	strcpy(addr.sun_path, path);
+	fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+	if (fd < 0) {
+		logmsg("socket: %s", strerror(errno));
+		return -1;
+	}
+	if (unlink(path) != 0 && errno != ENOENT) {
+		logmsg("unlink %s: %s", path, strerror(errno));
+		goto bad;
+	}
+	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+		logmsg("bind %s: %s", path, strerror(errno));
+		goto bad;
+	}
+	if (listen(fd, PM_UDS_MAX_CLIENTS) != 0) {
+		logmsg("listen %s: %s", path, strerror(errno));
+		if (unlink(path) != 0)
+			logmsg("unlink %s: %s", path, strerror(errno));
+		goto bad;
+	}
+	return fd;
+bad:
+	if (close(fd) != 0)
+		logmsg("close socket: %s", strerror(errno));
+	return -1;
+}
+
+/* Accepts every pending connection: a free slot gets a SNAPSHOT, a full house is refused. */
+static void on_accept(struct analyzer *a)
+{
+	for (;;) {
+		int fd = accept4(a->listen_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK), i;
+
+		if (fd < 0) {
+			if (errno == EINTR || errno == ECONNABORTED)
+				continue;
+			if (errno != EAGAIN)
+				logmsg("accept: %s", strerror(errno));  /* e.g. EMFILE: stay up */
+			return;
+		}
+		for (i = 0; i < PM_UDS_MAX_CLIENTS && a->cl[i] >= 0; i++)
+			;
+		if (i == PM_UDS_MAX_CLIENTS) {
+			logmsg("CLIENT_REFUSED: already %d subscribers", PM_UDS_MAX_CLIENTS);
+			if (close(fd) != 0)
+				logmsg("close refused client: %s", strerror(errno));
+			continue;
+		}
+		a->cl[i] = fd;
+		logmsg("CLIENT_NEW slot=%d", i);
+		send_one(a, i, PM_PUSH_SNAPSHOT);
+	}
+}
+
+/* Clients never write, so readable means hung up or broke the protocol: close it. */
+static void on_client(struct analyzer *a, int i)
+{
+	char c;
+	ssize_t n = recv(a->cl[i], &c, 1, MSG_DONTWAIT);
+
+	if (n == 0)
+		client_close(a, i, "hung up");
+	else if (n > 0)
+		client_close(a, i, "client wrote (proto.h: subscribers never write)");
+	else if (errno != EAGAIN && errno != EINTR)
+		client_close(a, i, strerror(errno));
+}
+
+/* After a model pass: EVENT on a state change or a button press. */
+static void after_pass(struct analyzer *a, int changed)
+{
+	if (changed || a->button)
+		push_all(a, PM_PUSH_EVENT);
+	a->button = 0;
+}
+
 /* --- loop handlers --- */
 
 static void on_signal(struct analyzer *a)
@@ -436,9 +584,11 @@ static void on_tick(struct analyzer *a)
 		a->stop = 1;
 		return;
 	}
-	model_pass(a);
-	if (++a->ticks % MODEL_LOG_TICKS == 0)
+	after_pass(a, model_pass(a));
+	if (++a->ticks % MODEL_LOG_TICKS == 0) {
 		log_model(a, "MODEL");
+		push_all(a, PM_PUSH_PERIODIC);  /* only here, right after a model pass */
+	}
 }
 
 /* Drains every queued doorbell, then reads what the log gained. */
@@ -469,19 +619,22 @@ static void on_doorbell(struct analyzer *a)
 		return;
 	}
 	if (rang && read_log(a, 1) == 0)
-		model_pass(a);
+		after_pass(a, model_pass(a));
 }
 
 static int run(struct analyzer *a)
 {
-	enum { P_SIG, P_TICK, P_MQ, P_N };
+	enum { P_SIG, P_TICK, P_MQ, P_LISTEN, P_CL, P_N = P_CL + PM_UDS_MAX_CLIENTS };
 	struct pollfd pfd[P_N] = {
-		[P_SIG]  = { .fd = a->sig_fd,  .events = POLLIN },
-		[P_TICK] = { .fd = a->tick_fd, .events = POLLIN },
-		[P_MQ]   = { .fd = (int)a->mq, .events = POLLIN },  /* an mqd_t is an fd on Linux */
+		[P_SIG]    = { .fd = a->sig_fd,    .events = POLLIN },
+		[P_TICK]   = { .fd = a->tick_fd,   .events = POLLIN },
+		[P_MQ]     = { .fd = (int)a->mq,   .events = POLLIN },  /* an mqd_t is an fd on Linux */
+		[P_LISTEN] = { .fd = a->listen_fd, .events = POLLIN },
 	};
 
 	while (!a->stop) {
+		for (int i = 0; i < PM_UDS_MAX_CLIENTS; i++)  /* -1 = free slot, poll skips it */
+			pfd[P_CL + i] = (struct pollfd){ .fd = a->cl[i], .events = POLLIN };
 		if (poll(pfd, P_N, -1) < 0) {
 			if (errno == EINTR)
 				continue;
@@ -494,6 +647,11 @@ static int run(struct analyzer *a)
 			on_tick(a);
 		if (!a->stop && pfd[P_MQ].revents)
 			on_doorbell(a);
+		for (int i = 0; !a->stop && i < PM_UDS_MAX_CLIENTS; i++)
+			if (pfd[P_CL + i].revents && a->cl[i] == pfd[P_CL + i].fd)
+				on_client(a, i);
+		if (!a->stop && pfd[P_LISTEN].revents)
+			on_accept(a);
 	}
 	return a->rc;
 }
@@ -515,8 +673,10 @@ int main(int argc, char **argv)
 		.dir = DEFAULT_DIR, .mq_name = PM_MQ_NAME, .sock_path = PM_UDS_PATH,
 		.db_path = DEFAULT_DB, .sig_fd = -1, .tick_fd = -1, .mq = (mqd_t)-1,
 		.win = &window, .params = MODEL_PARAMS_DEFAULT, .profile = default_profile,
-		.plant_name = "unknown plant", .species = "default",
+		.plant_name = "unknown plant", .species = "default", .listen_fd = -1,
+		.cl = { -1, -1, -1, -1 },
 	};
+	_Static_assert(PM_UDS_MAX_CLIENTS == 4, "update the .cl initializer");
 	int opt, hb, rc;
 
 	while ((opt = getopt(argc, argv, "d:q:s:c:")) != -1) {
@@ -572,7 +732,26 @@ int main(int argc, char **argv)
 	model_pass(&a);
 	log_model(&a, "MODEL");
 
+	/* Last: clients that connect get a SNAPSHOT of a real model pass, never a blank. */
+	a.listen_fd = listen_setup(a.sock_path);
+	if (a.listen_fd < 0) {
+		mq_close(a.mq);
+		close(a.tick_fd);
+		hb_close();
+		close(a.sig_fd);
+		return 1;
+	}
+	logmsg("listening on %s", a.sock_path);
+
 	rc = run(&a);
+
+	for (int i = 0; i < PM_UDS_MAX_CLIENTS; i++)
+		if (a.cl[i] >= 0 && close(a.cl[i]) != 0)
+			logmsg("close client: %s", strerror(errno));
+	if (close(a.listen_fd) != 0)
+		logmsg("close socket: %s", strerror(errno));
+	if (unlink(a.sock_path) != 0)
+		logmsg("unlink %s: %s", a.sock_path, strerror(errno));
 
 	if (mq_close(a.mq) != 0)  /* no unlink: the supervisor owns that */
 		logmsg("mq_close: %s", strerror(errno));

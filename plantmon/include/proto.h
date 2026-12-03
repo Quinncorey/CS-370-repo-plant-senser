@@ -39,7 +39,8 @@ _Static_assert(sizeof(struct pm_mq_summary) == 8, "pm_mq_summary must be 8 B");
  * SOCK_SEQPACKET at PM_UDS_PATH (/run/plantmon from plantmon.tmpfiles.conf).
  *   - Connecting is subscribing. The UI never writes.
  *   - On accept the analyzer pushes a SNAPSHOT at once, then a PERIODIC push after
- *     each 1/min model pass and an EVENT push on every state change.
+ *     each 1/min model pass and an EVENT push on every state change or button
+ *     press (the press may leave the state unchanged; eval #7 times it).
  *   - At most PM_UDS_MAX_CLIENTS; extra connects are closed. Sends are MSG_DONTWAIT;
  *     a client whose send fails (EAGAIN or anything else) is dropped and must
  *     reconnect. The analyzer never blocks on a client.
