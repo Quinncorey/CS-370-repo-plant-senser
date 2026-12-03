@@ -375,3 +375,65 @@
   look fresh. This is a proto.h comment change plus a plant-ui change on Quinn's side,
   so it needs Quinn's OK.
 - Transcript: transcripts/larry/M5/06aaffc0-4568-490f-9477-6561561515b4.jsonl.
+
+## 2026-12-02: Larry's session: building plant-analyzer, and the plan that changed (A1-A6)
+- What I asked: help building the analyzer from Quinn's handoff (steps A1-A6). Per
+  CLAUDE.md, Claude first read the plan header in analyzer/plant-analyzer.c and the
+  interfaces it had to use (proto.h, plantmon_uapi.h, heartbeat.h, plog.h, plantdb.h,
+  tests/fake_analyzer.c), then wrote a plan. No code was written until I approved it.
+- How the plan changed from the 2026-10-24 plan header:
+  - Threads: the old plan had four threads (T1-T4) sharing one mutex. Claude proposed one
+    thread with one poll() loop: signalfd (SIGTERM/SIGHUP), a 1 s timerfd, the doorbell
+    queue (an mqd_t is an fd on Linux), the listening socket and up to 4 clients. No
+    locks, and the heartbeat only beats from the loop, so a stuck loop stops beating and
+    the supervisor restarts it. I approved this.
+  - Input follows ruling 3: the doorbell only says "the log grew"; the analyzer reads the
+    records from the log from its own cursor, and the startup rebuild and the live path
+    both go through the same win_add(), so they can't disagree.
+  - Open questions I settled by taking Claude's recommendations: replayed mono_s stays
+    recording time (rates come from mono_s between records; data age and staleness use
+    the analyzer's own clock); a button press pushes an EVENT even when the state doesn't
+    change (eval #7; a proto.h comment, so Quinn reviews it); the relay is out of scope;
+    the tuning numbers are compiled in until plantmon.conf exists.
+- Changes made during the build, and why:
+  - Watering detection moved from the model into window.c. It has to look at every record
+    as it arrives, so the rebuild and the live path find the same waterings.
+  - The model runs every 1 s tick and after each doorbell instead of once a minute (at
+    most 4320 points, cheap), so a button press or a fault changes the state within
+    about 1 s. The MODEL log line and the PERIODIC push stay once a minute, so my silence
+    decision (PERIODIC only right after a model pass) still holds.
+  - Enough data but not drying gives OK with no forecast, not NOT_READY. NOT_READY now
+    only means "not enough data yet".
+- Evidence (all off-Pi, labeled data): a made-up 26 h pothos curve (1 %/h, +-0.3 % noise)
+  replayed at ~650x [REPLAY]. Rate -1.00 %/h. Forecasts 40.26 h vs 39.96 h true, 34.17 h
+  vs 34.07 h, 23.1 h vs 23.3 h: within 1 %. WATER_SOON came at 53.82 % (rule: forecast
+  under 24 h, i.e. below 54 %). A restart rebuilt the identical state (1434 fit points,
+  same forecast, 9362 records = plog_count). Every chunk passed make test, asan and
+  memcheck before its commit; test_model, test_window and test_analyzer are new.
+- Still open: hysteresis at thresholds; a restarted analyzer counts its rebuild as fresh
+  data (old state for up to 30 s before STALE); temperature/humidity only flag
+  ENV_WARNING and don't scale the forecast; how to score forecast accuracy (the MODEL
+  lines are there for it).
+- Commits (branch LarryAnalyzer): 4e1cf1a claim, e833dc2 A1, db19ee1 A2, 398fb2a A3,
+  8a2d37e A4 (proto.h comment only, needs Quinn's review), 003d71a A5, 0013503 A6,
+  94f4c02 to_do.txt.
+- Transcript: transcripts/larry/M5/8086ca4e-2f1f-48b6-9465-2d96dadc9d78.jsonl.
+
+## 2026-12-02: Larry's session: a test that passed without testing what it claimed (A6)
+- Claude's first version of tests/test_analyzer.c checked the button EVENT push with a
+  press that also changed the state (WATER_SOON -> NOT_READY). The analyzer pushes an
+  EVENT on any state change, so that check passed for the wrong reason.
+- How it was caught: not by me reading the test. Claude built three deliberately broken
+  analyzers (no button EVENT, no 4-client limit, socket file left behind) and ran the
+  test against each. Two failed as they should; the one with no button EVENT passed.
+  So the test could not see the bug it was named for.
+- The change: a second press while the state is already NOT_READY, plus a check that no
+  STATE line was logged for it, so only the button can cause that EVENT. With it, the
+  no-button analyzer fails the test.
+- Two more bugs in the test itself, found the first time it ran: the test's end of the
+  heartbeat socketpair leaked into the analyzer (not close-on-exec), so "supervisor gone"
+  never triggered; and a read race blamed the first press's STATE line on the second
+  press. Both were test bugs, not analyzer bugs (A1 had already shown the real
+  supervisor case working), and no check was weakened to fix them.
+- Note on the episode type: Claude changed its own diff here; I didn't reject it.
+- Transcript: transcripts/larry/M5/8086ca4e-2f1f-48b6-9465-2d96dadc9d78.jsonl.
