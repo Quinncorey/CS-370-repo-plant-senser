@@ -77,6 +77,22 @@
  * per 10 s and every button press, kill -9 gives RESTART plant-sampler with only the
  * open window lost, and make test / asan / memcheck are clean.
  */
+
+/*
+ * Big picture: one process, four threads, data flows left to right.
+ *
+ *   timerfd (1 Hz) --+                 mutex + condvar
+ *   button edges ----+--> T1 reader --> s->win / done[] / press[] --> T2 aggregator --> shm ring --> plant-store
+ *                         (sensors)                                   (math + checks)
+ *   T3 heartbeat: beats to the supervisor only while T1's tick counter moves
+ *   main thread:  sets up, then sleeps in sigwait() until SIGTERM/SIGINT/SIGHUP
+ *
+ * Why split T1 and T2: T1 must hit every 1 s tick on time (eval #1 jitter).
+ * Doing the 10 s math, validity checks and ring push in T1 would add work to
+ * some ticks and not others. T2 does that off the clock.
+ * With -S or -R a synth/replay source stands in for the sensors; nothing
+ * else changes, so the same code paths get tested off-Pi.
+ */
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
@@ -116,8 +132,11 @@
 #define HB_STALL_S        3u    /* withhold beats once T1 has been idle this long */
 #define SYNTH_CYCLE_DEFAULT  600u
 #define SYNTH_CYCLE_MAX      604800u   /* one week */
-#define SYNTH_SEED           1u
+#define SYNTH_SEED           1u     /* fixed seed: every -S run gives the same data, so tests can compare */
 
+/* Globals, not struct fields, because logmsg() is called from places that
+ * do not have the sampler struct. Set once before any thread starts, never
+ * changed after, so no locking is needed. */
 static int log_synth;  /* -S: every line ends in [SYNTH] (set before the first line) */
 static int log_replay; /* -R: every line ends in [REPLAY] (same rule) */
 
@@ -126,6 +145,9 @@ struct closed_win {
 	uint32_t mono_s;              /* closing tick's CLOCK_MONOTONIC seconds */
 };
 
+/* Everything the sampler owns. Fields are grouped by WHO may touch them:
+ * "T1 only" / "T2 only" need no lock; anything both T1 and T2 touch is
+ * under lock; stop/fatal/progress are atomics so any thread can read them. */
 struct sampler {
 	const char *i2c_dev, *gpiochip;
 	const char *db_path, *ring_name;
@@ -133,7 +155,7 @@ struct sampler {
 	pthread_mutex_t lock;    /* guards soil_cal/calibrated and the T1 -> T2 queues */
 	pthread_cond_t wake;     /* T1 -> T2: a window closed or a press was queued */
 	struct plant_profile soil_cal;  /* plants.db raw_dry/raw_wet for AIN0 */
-	int calibrated;
+	int calibrated;          /* 1 once soil_cal holds a usable dry/wet pair */
 	struct pm_ring *ring;    /* NULL in an uncalibrated -v bring-up run */
 	int synth;               /* -S: readings come from syn, not I2C/GPIO */
 	uint32_t synth_cycle;    /* -P */
@@ -143,9 +165,9 @@ struct sampler {
 	struct replay rp;        /* the replay thread only, after main opens it */
 	struct agg_window win;   /* the open window, filled by T1 */
 	struct closed_win done[DONE_MAX];
-	unsigned done_n;
+	unsigned done_n;         /* entries used in done[] */
 	struct pm_event press[PRESS_MAX];
-	unsigned press_n;
+	unsigned press_n;        /* entries used in press[] */
 	uint64_t behind;         /* queue entries dropped because T2 fell behind */
 	enum agg_soil soil_state;  /* T2 only: last soil fault logged (OK = none) */
 	uint64_t full_dropped;   /* T2 only: ring_push failures in the current full spell */
@@ -153,16 +175,16 @@ struct sampler {
 	int i2c;                 /* bus fd; -1 while the bus is stuck */
 	int tfd;                 /* 1 Hz timerfd */
 	int btn;                 /* GPIO27 line fd; -1 if the button is unavailable */
-	struct bme280_calib cal;
+	struct bme280_calib cal; /* trim constants read from the BME280's own ROM */
 	int bme_ok;              /* probed and configured; may trigger */
 	int bme_pending;         /* triggered last tick; fetch this tick */
 	int bme_fault;           /* SENSOR_FAULT logged, SENSOR_RECOVERED not yet */
 	unsigned adc_fails;      /* consecutive failed soil reads */
-	uint64_t ticks;
-	struct button_filter bf;
+	uint64_t ticks;          /* T1 ticks since start; drives the BME every-5th and window-of-10 */
+	struct button_filter bf; /* debounce + daily-rate state (button.c) */
 	unsigned bounces;        /* bounce edges since the last tick, logged as one line */
-	atomic_int stop;
-	atomic_int fatal;
+	atomic_int stop;         /* 1: every thread should finish its loop and return */
+	atomic_int fatal;        /* 1: we are stopping because of an error -> exit 2 */
 	atomic_uint_fast64_t progress;  /* tick count, watched by T3 */
 };
 
@@ -192,6 +214,9 @@ static void log_write(const char *p, size_t len)
 
 static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+/* Same logger as the supervisor's, plus the [SYNTH]/[REPLAY] tag. Room for
+ * the tag is reserved BEFORE formatting, so even a cut line keeps its label
+ * (CLAUDE.md: fake data is labeled everywhere it appears). */
 static void logmsg(const char *fmt, ...)
 {
 	static const char prefix[] = "plant-sampler: ", cut[] = "...[CUT]";
@@ -224,12 +249,18 @@ static void logmsg(const char *fmt, ...)
 	errno = saved;  /* callers may still be looking at errno */
 }
 
+/* Called from a worker thread that hit an unrecoverable error. Worker threads
+ * cannot exit the process cleanly themselves, so: mark fatal (exit code 2),
+ * then send ourselves SIGTERM, which wakes main's sigwait() into the normal
+ * shutdown path that joins every thread and closes every fd. */
 static void die_async(struct sampler *s)
 {
 	atomic_store(&s->fatal, 1);
 	kill(getpid(), SIGTERM);  /* main thread is in sigwait() */
 }
 
+/* Close and set to -1 in one step, so a second close_fd on the same field
+ * (e.g. on the shutdown path) is harmless instead of closing a reused fd. */
 static void close_fd(int *fd, const char *what)
 {
 	if (*fd >= 0 && close(*fd) < 0)
@@ -255,6 +286,9 @@ static void bme_status(struct sampler *s, int rc, uint8_t id)
 		s->bme_fault = 0;
 		return;
 	}
+	/* Any failure: forget the chip is configured, drop any pending forced
+	 * measurement, and log only the FIRST failure of a run of them, so a
+	 * disconnected sensor gives one line, not one every 5 s. */
 	s->bme_ok = 0;
 	s->bme_pending = 0;
 	if (s->bme_fault)
@@ -268,6 +302,8 @@ static void bme_status(struct sampler *s, int rc, uint8_t id)
 		logmsg("SENSOR_FAULT bme280 reason=nack err=%s", strerror(-rc));
 }
 
+/* Check the BME280 answers with chip ID 0x60 and read its trim constants.
+ * Returns 0 or a negative errno; a failure is logged through bme_status(). */
 static int bme_probe(struct sampler *s)
 {
 	uint8_t id = 0;
@@ -285,6 +321,9 @@ static int bme_tick(struct sampler *s, struct bme280_reading *rd, int *have)
 {
 	int rc;
 
+	/* Two-step "forced mode": tick N writes "measure now" (trigger), tick N+1
+	 * reads the result (fetch). A measurement takes ~10 ms; splitting it over
+	 * two ticks means T1 never sits waiting for the chip. */
 	*have = 0;
 	if (s->bme_pending) {
 		s->bme_pending = 0;
@@ -312,6 +351,8 @@ static int soil_read(struct sampler *s, int16_t *raw)
 	if (rc < 0)
 		rc = ads1115_read(s->i2c, ADS1115_SOIL_AIN, raw);
 	if (rc < 0) {
+		/* adc_fails++ % 60 == 0 logs on failure 1, 61, 121, ...: a dead ADC
+		 * shows up once a minute instead of once a second. */
 		if (s->adc_fails++ % ADC_LOG_EVERY == 0)
 			logmsg("ADC_TIMEOUT count=%u err=%s", s->adc_fails, strerror(-rc));
 	} else if (s->adc_fails) {
@@ -321,6 +362,9 @@ static int soil_read(struct sampler *s, int16_t *raw)
 	return rc;
 }
 
+/* Both chips stopped answering at once, so the problem is the bus itself
+ * (loose wire, a chip holding SDA low), not one sensor. Close it; tick()
+ * tries bus_recover() every BUS_RETRY_S ticks while s->i2c is -1. */
 static void bus_down(struct sampler *s)
 {
 	int rc = i2c_close(s->i2c);
@@ -358,7 +402,11 @@ static void bus_recover(struct sampler *s)
 }
 
 /* Appends to a fixed queue; when full, drops the oldest (counted in s->behind).
- * Caller holds s->lock. */
+ * Caller holds s->lock.
+ * Generic over the two queues (done[] of closed_win, press[] of pm_event):
+ * q is the array, sz one element's size, so the same code moves bytes for
+ * either type. Dropping the OLDEST keeps the newest data, which is what the
+ * forecast cares about. With T2 healthy these queues hold 0 or 1 entries. */
 static void enqueue(struct sampler *s, void *q, unsigned *n, unsigned max, size_t sz,
 		    const void *item)
 {
@@ -386,12 +434,20 @@ static void queue_press(struct sampler *s, uint64_t ts_ns)
 	pthread_mutex_unlock(&s->lock);
 }
 
+/* One 1 Hz tick of T1:
+ *   1. timestamp first, so the time recorded is when the read began
+ *   2. get readings: from synth (-S) or from the real chips
+ *   3. under the lock: add them to the open 10 s window; every 10th tick,
+ *      close the window, queue it for T2, start a fresh one, wake T2
+ *   4. bump progress, which is what T3 watches to decide T1 is alive
+ * The lock is held only for step 3, a few additions, so T2 can never make
+ * T1 late by more than that. */
 static void tick(struct sampler *s)
 {
 	struct timespec now;
 	struct bme280_reading rd = { 0, 0 };
 	int16_t raw = 0;
-	int soil_rc = -EIO, bme_rc = 0, have_bme = 0;
+	int soil_rc = -EIO, bme_rc = 0, have_bme = 0;  /* soil starts "missing": only a good read sets 0 */
 
 	clock_gettime(CLOCK_MONOTONIC, &now);  /* this read's own timestamp (eval #1) */
 	s->ticks++;
@@ -415,6 +471,8 @@ static void tick(struct sampler *s)
 			queue_press(s, ts);
 		}
 	} else {
+		/* Bus stuck: try to reopen every 10 s, not every tick, so a dead bus
+		 * does not spend each tick on a reopen + probe. */
 		if (s->i2c < 0 && s->ticks % BUS_RETRY_S == 0)
 			bus_recover(s);
 		if (s->i2c >= 0) {
@@ -455,6 +513,9 @@ static void tick(struct sampler *s)
 	atomic_fetch_add(&s->progress, 1);
 }
 
+/* timerfd delivers a count of expirations since the last read. Normally 1;
+ * more means T1 was late (e.g. a slow I2C read) and missed ticks, which we
+ * log, since eval #1 measures exactly that. */
 static int on_timer(struct sampler *s)
 {
 	uint64_t exp;
@@ -470,6 +531,10 @@ static int on_timer(struct sampler *s)
 	return 0;
 }
 
+/* Read every pending edge from the GPIO line (each has a kernel timestamp
+ * taken at the interrupt, so it is accurate even if we read it late) and run
+ * it through the debounce/rate filter in button.c. Bounces are only counted
+ * here and logged once per tick, so a noisy switch gives 1 line, not 30. */
 static void on_button(struct sampler *s)
 {
 	struct button_edge e[BUTTON_READ_MAX];
@@ -513,11 +578,15 @@ static void *reader(void *arg)
 		pfd[0] = (struct pollfd){ .fd = s->tfd, .events = POLLIN };
 		if (s->btn >= 0)
 			pfd[n++] = (struct pollfd){ .fd = s->btn, .events = POLLIN };
+		/* The 1000 ms timeout is just a safety net so we re-check stop at
+		 * least once a second; normally the timerfd wakes us first. */
 		if (poll(pfd, n, 1000) < 0) {
 			logmsg("poll: %s", strerror(errno));
 			die_async(s);
 			break;
 		}
+		/* Button before timer: a press that lands in the same wakeup as a tick
+		 * gets queued before the tick, so its timestamp order is kept. */
 		if (n > 1 && pfd[1].revents)
 			on_button(s);
 		if ((pfd[0].revents & POLLIN) && on_timer(s) < 0) {
@@ -528,7 +597,9 @@ static void *reader(void *arg)
 	return NULL;
 }
 
-/* Sleeps up to secs, waking early if stop is set. */
+/* Sleeps up to secs, waking early if stop is set. Sleeps in 100 ms slices
+ * instead of one sleep(secs), so shutdown never waits more than 0.1 s for
+ * this thread to notice stop. */
 static void nap(struct sampler *s, unsigned secs)
 {
 	struct timespec ts = { 0, 100 * 1000000L };
@@ -557,6 +628,8 @@ static void *heartbeat(void *arg)
 			seen = p;
 			idle_s = 0;
 		} else if (++idle_s >= HB_STALL_S) {
+			/* T1 stuck: stay silent on purpose. After 5 s of silence the
+			 * supervisor SIGKILLs and restarts us, which is the fix for a hang. */
 			if (idle_s == HB_STALL_S)
 				logmsg("reader idle %us; withholding heartbeat", idle_s);
 			continue;
@@ -595,6 +668,9 @@ static void push_rec(struct sampler *s, const struct plog_rec *r)
 		}
 		return;
 	}
+	/* full_dropped counts drops in the current "full spell". The first drop
+	 * logs at once; after that at most once a minute; when a push succeeds
+	 * again we log the total and reset. One line per minute, not per record. */
 	now = mono_now_s();
 	if (s->full_dropped++ == 0 || now - s->full_logged_s >= RING_LOG_EVERY_S) {
 		logmsg("RING_FULL dropped=%" PRIu64, s->full_dropped);
@@ -602,7 +678,10 @@ static void push_rec(struct sampler *s, const struct plog_rec *r)
 	}
 }
 
-/* Soil fault lines on change only; a missing window leaves the state alone. */
+/* Soil fault lines on change only; a missing window leaves the state alone.
+ * MISSING (no soil reads at all this window) is ignored on purpose: it says
+ * nothing new about whether the probe is in range, and the bus fault that
+ * caused it was already logged by T1. */
 static void soil_status(struct sampler *s, enum agg_soil v, int32_t mean)
 {
 	if (v == AGG_SOIL_MISSING || v == s->soil_state)
@@ -627,7 +706,10 @@ static uint64_t mono_ns(void)
 }
 
 /* Free slots, read from the producer side (only the store frees them). Reads
- * head/tail the way ring_push does; ring.h itself is unchanged. */
+ * head/tail the way ring_push does; ring.h itself is unchanged.
+ * Same maths as ring_push's full test: capacity minus unread count. The
+ * answer can only get BIGGER before we act on it (only the store frees
+ * slots, and we are the only producer), so "room >= 2" stays true. */
 static uint32_t ring_room(struct pm_ring *r)
 {
 	uint32_t head = atomic_load_explicit(&r->head, memory_order_relaxed);
@@ -651,6 +733,10 @@ static int replay_nap(struct sampler *s, uint64_t ns)
  * out (t_s - first t_s) / speed after the start, but never into a full ring: it
  * waits for room (the store drains once a second, so ~640x is the real ceiling)
  * and REPLAY_DONE reports the speed reached. soil_spread is 0 (a CSV has no spread).
+ * Pacing example at -x 10: a row recorded 600 s after the first row is due
+ * 60 s after the replay started. We nap until then, then also wait for ring
+ * room, and only then push. A watered row needs 2 slots (event + agg), so
+ * both go in together and the order is never split.
  * TODO(Larry): mono_s = start + recording offset, so at -x 100 records run ahead
  * of CLOCK_MONOTONIC. Does the analyzer want that, or the real push time? */
 static void *replayer(void *arg)
@@ -660,6 +746,8 @@ static void *replayer(void *arg)
 	struct plog_rec rec;
 	const char *why = "";
 	uint64_t t0 = mono_ns(), now, due, wall_ms;
+	/* Replayed records are stamped from NOW (base_s), not the CSV's own
+	 * times, so they line up with this boot's CLOCK_MONOTONIC. */
 	uint32_t base_s = (uint32_t)(t0 / 1000000000u), first = 0, off = 0, rows = 0;
 	int rc, throttled = 0;
 
@@ -690,7 +778,7 @@ static void *replayer(void *arg)
 		rec.agg.soil = row.soil;
 		rec.agg.temp = row.temp;
 		rec.agg.rh = row.rh;
-		rec.agg.n = row.have_soil ? WINDOW_TICKS : 0;
+		rec.agg.n = row.have_soil ? WINDOW_TICKS : 0;  /* pretend 10 reads, as a live window would have */
 		rec.agg.flags = PS_F_REPLAY | (row.have_soil ? 0 : PS_F_SOIL_INVALID) |
 				(row.have_bme ? 0 : PS_F_BME_INVALID);
 		push_rec(s, &rec);
@@ -720,7 +808,12 @@ stopped:
 }
 
 /* T2: the ring's only producer. Takes what T1 queued, then works without the lock.
- * On stop it drains first, so a press just before SIGTERM still reaches the ring. */
+ * On stop it drains first, so a press just before SIGTERM still reaches the ring.
+ *
+ * Pattern: hold the lock only to COPY the queues out and empty them, then
+ * unlock and do the slow work (math, logging, ring pushes) on the copies.
+ * T1 can queue the next window while we work. cal is copied too, so a
+ * SIGHUP reload mid-window cannot change the calibration halfway through. */
 static void *aggregator(void *arg)
 {
 	struct sampler *s = arg;
@@ -741,6 +834,8 @@ static void *aggregator(void *arg)
 				break;
 			clock_gettime(CLOCK_MONOTONIC, &dl);
 			dl.tv_sec += 1;  /* safety net; T1's signal and stop's broadcast wake us sooner */
+			/* timedwait releases the lock while asleep and re-takes it before
+			 * returning; that is why the loop body starts with the lock held. */
 			pthread_cond_timedwait(&s->wake, &s->lock, &dl);
 			continue;
 		}
@@ -765,6 +860,8 @@ static void *aggregator(void *arg)
 		}
 		for (unsigned i = 0; i < nd; i++) {
 			memset(&rec, 0, sizeof(rec));  /* flags 0 = pm_agg; crc/magic/seq: the store's */
+			/* agg_close (agg.c) turns the window into a pm_agg: raw ADC -> moisture %
+			 * via cal, mean temp/rh, spread, validity flags; returns the soil verdict. */
 			soil_status(s, agg_close(&done[i].w, &cal, done[i].mono_s, &rec.agg, &mean), mean);
 			rec.agg.flags |= label;
 			push_rec(s, &rec);
@@ -793,6 +890,9 @@ static int load_calibration(const char *path, struct plant_profile *out)
 		logmsg("CALIBRATION_MISSING db=%s (cannot read profiles)", path);
 		goto out;
 	}
+	/* Look for the active plant on the soil input (AIN0). It must have been
+	 * calibrated (raw_dry/raw_wet measured with plantctl); otherwise we have
+	 * no way to turn a raw ADC count into a moisture %. */
 	for (size_t i = 0; i < n; i++) {
 		if (v[i].channel != (int)ADS1115_SOIL_AIN)
 			continue;
@@ -827,6 +927,8 @@ static void reload_calibration(struct sampler *s)
 		logmsg("CALIBRATION_RELOAD_FAILED using=%s", s->calibrated ? "previous" : "none");
 		return;
 	}
+	/* Swap under the lock: T2 copies soil_cal under the same lock, so it
+	 * sees either the whole old profile or the whole new one, never half. */
 	pthread_mutex_lock(&s->lock);
 	s->soil_cal = p;
 	s->calibrated = 1;
@@ -836,6 +938,10 @@ static void reload_calibration(struct sampler *s)
 		logmsg("ring still disabled (bring-up run); restart to enable it");
 }
 
+/* main: parse flags, set everything up in a fixed order (cheapest and most
+ * likely to fail first), start the threads, then become the signal handler.
+ * Every resource starts at -1/NULL/0 in the initializer below, so the single
+ * "out:" cleanup can close whatever got opened, however far setup got. */
 int main(int argc, char **argv)
 {
 	struct sampler s = { .i2c_dev = I2C_DEFAULT_DEV, .gpiochip = DEFAULT_GPIOCHIP,
@@ -851,6 +957,7 @@ int main(int argc, char **argv)
 	char *end;
 	int opt, sig, rc, ret = 1, cond_ok = 0, t2_started = 0, t3_started = 0, hb;
 
+	/* --- 1. Flags. Bad input -> exit 1 before touching anything. --- */
 	while ((opt = getopt(argc, argv, "I:G:c:r:SP:vR:x:")) != -1) {
 		switch (opt) {
 		case 'I':
@@ -869,6 +976,8 @@ int main(int argc, char **argv)
 			s.synth = log_synth = 1;
 			break;
 		case 'P':
+			/* strtoul accepts "-5" by wrapping it to a huge number, hence the
+			 * explicit *optarg == '-' check (same for -x below). */
 			errno = 0;
 			ul = strtoul(optarg, &end, 10);
 			if (errno || end == optarg || *end || *optarg == '-' ||
@@ -912,6 +1021,7 @@ int main(int argc, char **argv)
 	if (!s.speed)
 		s.speed = 1;
 
+	/* --- 2. Signals and heartbeat. --- */
 	/* Block signals before creating threads so only sigwait() sees them. */
 	sigemptyset(&set);
 	sigaddset(&set, SIGTERM);
@@ -941,6 +1051,7 @@ int main(int argc, char **argv)
 	pthread_condattr_destroy(&ca);
 	cond_ok = 1;
 
+	/* --- 3. Data source: replay file, or calibration (+ ring). --- */
 	/* Calibration first: cheap, and a missing one should fail before any hardware.
 	 * A replay has none: its rows are already %, and the file is checked instead. */
 	if (s.replay_path) {
@@ -977,6 +1088,7 @@ int main(int argc, char **argv)
 		       how == RING_REUSED ? "reused" : "replaced");
 	}
 
+	/* --- 4. Hardware (real runs only): I2C bus, BME280, button. --- */
 	if (s.synth) {  /* no I2C, no GPIO: T1 reads from syn */
 		synth_init(&s.syn, SYNTH_SEED, s.synth_cycle, s.soil_cal.raw_dry, s.soil_cal.raw_wet);
 		logmsg("SYNTH: readings are generated, not measured (cycle=%us)", s.synth_cycle);
@@ -993,6 +1105,8 @@ int main(int argc, char **argv)
 			s.btn = rc;
 	}
 
+	/* --- 5. 1 Hz timerfd. it_interval {1,0} = repeat every 1 s; the first
+	 *        expiry is "now + 1 s", absolute (TFD_TIMER_ABSTIME). --- */
 	if (!s.replay_path) {  /* the replay thread paces itself */
 		if ((s.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC)) < 0) {
 			logmsg("timerfd_create: %s", strerror(errno));
@@ -1007,6 +1121,7 @@ int main(int argc, char **argv)
 		}
 	}
 
+	/* --- 6. Threads: T1 (reader or replayer), T2, T3. --- */
 	/* -R: t1 is the replay thread, which is also the ring's only producer. */
 	if ((rc = pthread_create(&t1, NULL, s.replay_path ? replayer : reader, &s)) != 0) {
 		logmsg("pthread_create %s: %s", s.replay_path ? "replayer" : "reader", strerror(rc));
@@ -1029,6 +1144,9 @@ int main(int argc, char **argv)
 	logmsg("started i2c=%s gpiochip=%s button=%s",
 	       s.synth ? "synth" : s.replay_path ? "replay" : s.i2c_dev,
 	       s.synth || s.replay_path ? "none" : s.gpiochip, s.btn >= 0 ? "ok" : "unavailable");
+	/* --- 7. Main thread waits for signals. SIGHUP = reload calibration
+	 *        and keep going; anything else = shut down. sigwait() lets us
+	 *        handle signals as ordinary code, not in an async handler. --- */
 	for (;;) {
 		if ((rc = sigwait(&set, &sig)) != 0) {
 			logmsg("sigwait: %s; shutting down", strerror(rc));
@@ -1041,6 +1159,8 @@ int main(int argc, char **argv)
 		else
 			reload_calibration(&s);
 	}
+	/* --- 8. Shutdown. The broadcast below wakes T2 if it is asleep in
+	 *        timedwait, so it sees stop, drains its queues and returns. --- */
 	/* T1 first (nothing new gets queued), then T2 drains what's left and exits. */
 	atomic_store(&s.stop, 1);
 	if ((rc = pthread_join(t1, NULL)) != 0)
@@ -1054,7 +1174,7 @@ int main(int argc, char **argv)
 	}
 	if (t3_started && (rc = pthread_join(t3, NULL)) != 0)
 		logmsg("pthread_join heartbeat: %s", strerror(rc));
-	ret = atomic_load(&s.fatal) ? 2 : 0;
+	ret = atomic_load(&s.fatal) ? 2 : 0;  /* 2 = a thread died of an error (die_async) */
 out:
 	if (s.ring && (rc = ring_prod_close(s.ring)) < 0)
 		logmsg("munmap ring: %s", strerror(-rc));

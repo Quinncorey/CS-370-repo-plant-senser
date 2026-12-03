@@ -51,6 +51,28 @@
  * away (heartbeat EPIPE), 1 startup failure, 2 runtime I/O failure (not a write
  * EIO/ENOSPC, which the store rides out).
  */
+
+/*
+ * Big picture:
+ *
+ *   shm ring (from sampler) --> T1 appender --> plog segment files on microSD
+ *                                   |               (CRC32 + seq per record)
+ *                                   `--> 8 B doorbell on the mqueue --> analyzer
+ *   T2 flusher:   fdatasync() the log about once a minute
+ *   T3 heartbeat: beats while T1's loop counter moves
+ *   main thread:  setup, then sigwait() until SIGTERM/SIGINT
+ *
+ * Mechanism D in one sentence: every record gets a CRC32 and a sequence
+ * number before it is written, so after any crash or power cut, plog_open()
+ * can scan the files, keep every record whose CRC checks, and know exactly
+ * which seqs are missing, instead of trusting whatever bytes happen to be
+ * on the card.
+ *
+ * Why fsync only once a minute: an SD card wears out with every flush, and
+ * a minute of 10 s aggregates is 6 records. Losing at most that on a power
+ * cut is the trade-off (DESIGN.md), and the seqmark scheme above makes the
+ * loss VISIBLE as a SEQ_GAP rather than silent.
+ */
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
@@ -76,15 +98,15 @@
 #include "ring.h"
 
 #define DEFAULT_DIR     "/var/lib/plantmon/log"
-#define APPEND_PERIOD_S 1
-#define BATCH           256
+#define APPEND_PERIOD_S 1     /* T1 drains the ring once a second */
+#define BATCH           256   /* max records per drain; the ring holds 64, so one pop always empties it */
 #define HB_STALL_S      3   /* withhold beats once the appender is idle this long */
 #define BOOT_ID_PATH    "/proc/sys/kernel/random/boot_id"
-#define BOOT_FILE       "boot"
-#define BOOT_TMP        "boot.tmp"
+#define BOOT_FILE       "boot"      /* our own boot counter, 1, 2, 3, ... */
+#define BOOT_TMP        "boot.tmp"  /* written then rename()d over BOOT_FILE: atomic replace */
 #define BOOT_ID_MAX     64  /* kernel gives a 36-char UUID; room for a test's fake id */
 #define SEQMARK_FILE    "seqmark"
-#define SEQMARK_TMP     "seqmark.tmp"
+#define SEQMARK_TMP     "seqmark.tmp"  /* same tmp + rename trick as BOOT_TMP */
 #define SEQ_HEADROOM    64    /* -R: seqs reserved past next_seq per mark write (~10 min at 0.1 Hz) */
 #define HEADROOM_MAX    (1u << 20)
 #define HOLD_DEFAULT    360   /* -H: 1 h of 10 s aggregates */
@@ -93,10 +115,15 @@
 #define FAULT_REPEAT_S  60    /* STORAGE_FAULT line + doorbell while still down */
 #define MQ_LOG_EVERY_S  60    /* repeat MQ_FULL at most once a minute */
 
+/* Records kept in RAM while the card is failing (EIO/EROFS). Static, not
+ * malloc'd: a storage fault is exactly when we do not want a new failure mode,
+ * and 2160 x 32 B = 69 KB is small. */
 static struct plog_rec hold_buf[HOLD_MAX];  /* appender only */
 
+/* Store state. T1 (appender) owns almost everything; fields T2/T3/main also
+ * read are atomics, as marked. */
 struct store {
-	struct plog *log;
+	struct plog *log;      /* the open log (plog.c): segments, next seq, CRC */
 	uint16_t boot;         /* boot counter stamped into every record */
 	int dirfd;             /* log dir, held open for seqmark writes */
 	uint64_t mark;         /* no seq >= mark is handed out until a higher mark is durable */
@@ -106,21 +133,21 @@ struct store {
 	uint8_t boot_detail;   /* PM_BOOT_* for that record */
 	const char *clock_file; /* -C: test override for the sync state, NULL = ask the kernel */
 	int synced;            /* -1 not checked yet, else last clock_synced(); appender only */
-	int adj_warned;
+	int adj_warned;        /* adjtimex() failure already logged once */
 	mqd_t mq;              /* summary queue to the analyzer, write-only, non-blocking */
 	atomic_uint_fast64_t mq_dropped;  /* doorbells dropped on a full queue since the last good send */
 	atomic_uint mq_logged_s;          /* mono_s of the last MQ_FULL line */
 	struct pm_ring *ring;  /* NULL until attached (or in synth mode) */
 	const char *ring_name; /* -r */
-	int synth;
+	int synth;             /* -S: make records up instead of reading the ring */
 	atomic_int fault_err;  /* errno of the current storage fault, 0 = none; flusher reads it */
 	size_t hold_cap, held; /* hold_buf[0..held) are stamped, oldest first */
 	uint32_t hold_dropped; /* records lost because the hold was full */
 	uint32_t fault_since, fault_logged, retry_at;  /* mono_s */
-	int hold_full_logged;
+	int hold_full_logged;  /* STORAGE_HOLD_FULL logged for this fault */
 	atomic_int sync_failed;  /* flusher: fdatasync failed, exit 2 pending; flags the doorbell only */
-	unsigned sync_s;
-	uint64_t max_bytes, max_age_s;
+	unsigned sync_s;       /* -i: seconds between fdatasyncs (default 60) */
+	uint64_t max_bytes, max_age_s;  /* -m / -a: retention limits for rotation */
 	atomic_int stop;
 	atomic_int fatal;
 	atomic_uint_fast64_t progress;  /* appender loop count, read by T3 */
@@ -167,6 +194,9 @@ static void log_write(const char *p, size_t len)
 
 static void logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+/* printf-style logger, one atomic write per line (see above). Room for the
+ * [SYNTH]/[REPLAY] label is reserved BEFORE formatting, so even a cut line
+ * keeps its label (CLAUDE.md: fake data is labeled everywhere it appears). */
 static void logmsg(const char *fmt, ...)
 {
 	static const char prefix[] = "plant-store: ", cut[] = "...[CUT]";
@@ -222,6 +252,11 @@ static void die_async(struct store *st)
 	kill(getpid(), SIGTERM);  /* main thread is in sigwait() */
 }
 
+/* Consumer side of ring.h's lifecycle: open the existing shm object (never
+ * create it, that is the sampler's job), map it, and only accept it if magic
+ * and capacity match. The sampler writes magic LAST, so a bad magic can mean
+ * "still being set up"; we just retry next second. The fd can be closed
+ * right after mmap: the mapping keeps the shared memory alive by itself. */
 static int ring_attach(struct store *st)
 {
 	struct pm_ring *r;
@@ -252,7 +287,11 @@ static void close_mq(mqd_t q)
 		logmsg("mq_close: %s", strerror(errno));
 }
 
-/* Opens (creating if needed) the summary queue; refuses one whose attrs don't match proto.h. */
+/* Opens (creating if needed) the summary queue; refuses one whose attrs don't match proto.h.
+ * O_NONBLOCK so a full queue returns EAGAIN instead of blocking T1: a slow
+ * analyzer must never stall the logging. If the queue already exists with
+ * other sizes (an old build, or the kernel's msg_max limit), we refuse it
+ * rather than send messages the analyzer would read wrong. */
 static mqd_t mq_setup(const char *name)
 {
 	struct mq_attr want = { .mq_maxmsg = PM_MQ_DEPTH, .mq_msgsize = PM_MQ_MSGSIZE }, got;
@@ -281,6 +320,12 @@ bad:
  * One pm_mq_summary per successful append (n = 0: fault state change only).
  * -1 on a send failure other than a full queue, outside a storage fault (caller
  * exits 2); during one it is only logged, since exiting would throw the hold away.
+ *
+ * The message is a doorbell, not the data: it only says "the log now ends at
+ * seq X". The analyzer reads the records from the log itself, from its own
+ * cursor. That is why dropping one on a full queue loses nothing: the next
+ * doorbell carries a newer next_seq and the analyzer catches up.
+ * next_seq_lo is the low 32 bits only, to fit 8 B; the analyzer widens it.
  */
 static int doorbell(struct store *st, size_t n)
 {
@@ -317,6 +362,9 @@ static int doorbell(struct store *st, size_t n)
 /* One synthetic aggregate: soil drying 80% -> 20% of range, temp/rh on a slow triangle. */
 static void synth_tick(struct plog_rec *rec, uint64_t tick)
 {
+	/* tri goes 0 -> 300 -> 0 over 600 ticks: a triangle wave, so temp rises
+	 * 20.00 -> 23.00 C and falls back while rh moves the other way, roughly
+	 * how a room behaves over a day, compressed. */
 	int tri = (int)(tick % 600) < 300 ? (int)(tick % 600) : 600 - (int)(tick % 600);
 
 	*rec = (struct plog_rec){ .agg = {
@@ -370,6 +418,9 @@ static int clock_synced(struct store *st)
 			return 0;  /* logged by read_text */
 		return buf[0] == '1';
 	}
+	/* adjtimex() with modes = 0 only asks the kernel about NTP state.
+	 * STA_UNSYNC set (or TIME_ERROR returned) means the wall clock may be
+	 * wrong, e.g. a Pi just booted with no RTC and no network yet. */
 	r = adjtimex(&tx);
 	if (r < 0) {
 		if (!st->adj_warned) {
@@ -397,6 +448,9 @@ static void clock_check(struct store *st)
 		logmsg("CLOCK_UNSYNCED boot=%u", st->boot);
 		return;
 	}
+	/* offset = realtime - monotonic, taken back to back. Logging it once
+	 * lets anyone turn a record's mono_s into a wall time later, even for
+	 * records written BEFORE the clock synced (same boot, same offset). */
 	clock_gettime(CLOCK_REALTIME, &rt);
 	clock_gettime(CLOCK_MONOTONIC, &mono);
 	logmsg("CLOCK_SYNCED offset=%lld boot=%u", (long long)(rt.tv_sec - mono.tv_sec), st->boot);
@@ -405,6 +459,10 @@ static void clock_check(struct store *st)
 /* Fields the store owns, set just before append; the sampler leaves boot 0. */
 static void stamp(const struct store *st, struct plog_rec *recs, size_t n)
 {
+	/* recs[i] is a union: agg, ev and gap overlay the same 32 bytes. The
+	 * flags byte sits at the same offset in all three, so writing .agg.flags
+	 * works for any kind. boot sits at different offsets, so it needs the
+	 * per-kind branch below. */
 	for (size_t i = 0; i < n; i++) {
 		if (!st->synced)  /* flags sits at the same offset in every payload */
 			recs[i].agg.flags |= PS_F_TIME_UNSYNCED;
@@ -439,7 +497,15 @@ static int is_storage_fault(int e)
 	return e == EIO || e == EROFS || e == ENOSPC;
 }
 
-/* Writes "<line>\n" to name atomically: tmp, fsync, rename, fsync dir. -1 keeps errno for the caller. */
+/* Writes "<line>\n" to name atomically: tmp, fsync, rename, fsync dir. -1 keeps errno for the caller.
+ *
+ * Why so many steps for one line of text: the classic "atomic replace".
+ *   1. write the new contents to name.tmp
+ *   2. fsync(tmp)            the new bytes are on the card
+ *   3. rename(tmp -> name)   POSIX guarantees readers see the old file or the
+ *                            new one, never a half-written mix
+ *   4. fsync(dir)            the rename itself (a directory entry) is on the card
+ * A power cut at any point leaves either the old line or the new one. */
 static int save_line(int dirfd, const char *tmp, const char *name, const char *line)
 {
 	int fd = openat(dirfd, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644), e;
@@ -495,6 +561,9 @@ static int seqmark_load(struct store *st, const char *dir, uint64_t *mark, int *
 	r = read_text(st->dirfd, SEQMARK_FILE, line, sizeof(line), 1);
 	if (r != 0)
 		return r;
+	/* %n records how many chars sscanf consumed, so line[end] != 0 catches
+	 * trailing junk like "123 run xyz". line[0] == '-' rejects negatives,
+	 * which SCNu64 would otherwise wrap into huge numbers. */
 	if (sscanf(line, "%" SCNu64 " %7s%n", mark, state, &end) != 2 || line[end] ||
 	    line[0] == '-' || (strcmp(state, "run") != 0 && strcmp(state, "clean") != 0)) {
 		logmsg("%s/%s: unparseable (\"%s\"); fix or remove it", dir, SEQMARK_FILE, line);
@@ -504,7 +573,13 @@ static int seqmark_load(struct store *st, const char *dir, uint64_t *mark, int *
 	return 0;
 }
 
-/* Keeps the durable mark ahead of every seq this append hands out. 0 ok, -1 with errno. */
+/* Keeps the durable mark ahead of every seq this append hands out. 0 ok, -1 with errno.
+ *
+ * Example with headroom 64: mark = 100 on disk. Appending seqs 90..95:
+ * 96 <= 100, nothing to do. Appending 98..101: 102 > 100, so first make
+ * "166 run" durable, THEN write. After a power cut we know no seq >= 166 was
+ * ever used, so restarting at 166 can never reuse a seq that might exist in
+ * a lost page-cache write. Cost: one small fsync per 64 records. */
 static int reserve(struct store *st, size_t n)
 {
 	uint64_t next = plog_next_seq(st->log);
@@ -527,6 +602,9 @@ static int write_recs(struct store *st, const struct plog_rec *recs, size_t n)
 	while (reserve(st, n) != 0 || plog_append(st->log, recs, n) != 0) {
 		if (errno != ENOSPC)
 			return -1;
+		/* Card full: delete the oldest sealed segment (old data is the least
+		 * valuable) and try again. If only the segment we are writing is left,
+		 * give up and let the caller treat it as a storage fault (hold in RAM). */
 		r = plog_drop_oldest(st->log, &first);
 		if (r == 1) {
 			journal(st, "LOG_ROTATE deleted=0 reason=enospc (only the active segment is left)");
@@ -542,7 +620,9 @@ static int write_recs(struct store *st, const struct plog_rec *recs, size_t n)
 	return 0;
 }
 
-/* write + doorbell, no stamping. 0 ok, 1 storage fault (nothing written), -1 exit 2. */
+/* write + doorbell, no stamping. 0 ok, 1 storage fault (nothing written), -1 exit 2.
+ * 1 means "the card failed, go into hold mode"; it is not fatal. Only an
+ * error that is not a storage fault (a bug, a bad fd) returns -1 -> exit 2. */
 static int commit(struct store *st, const struct plog_rec *recs, size_t n)
 {
 	if (write_recs(st, recs, n) != 0) {
@@ -561,6 +641,19 @@ static const char *err_name(int e)
 	return e == EIO ? "EIO" : e == EROFS ? "EROFS" : e == ENOSPC ? "ENOSPC" : "other";
 }
 
+/*
+ * Storage-fault state machine, in one picture:
+ *
+ *   NORMAL --commit() returns 1--> FAULT (fault_err = EIO/EROFS/ENOSPC)
+ *     ^                              | every pass: new records -> hold_buf
+ *     |                              | every 10 s: drain() tries to write it
+ *     `---- drain() wrote it all ----'
+ *
+ * While in FAULT, nothing is lost until hold_buf is full (1 h by default);
+ * after that new records are counted, and one GAP record with the count is
+ * written on recovery, so the log says exactly how much is missing.
+ */
+
 /* First failure: log it, tell the analyzer. commit() already set fault_err. */
 static void fault_enter(struct store *st)
 {
@@ -572,6 +665,7 @@ static void fault_enter(struct store *st)
 /* Copies what fits; the rest is counted for one GAP record on recovery. */
 static void hold_add(struct store *st, const struct plog_rec *recs, size_t n)
 {
+	/* k = how many still fit; n - k = how many are dropped and counted. */
 	size_t k = st->hold_cap - st->held < n ? st->hold_cap - st->held : n;
 
 	memcpy(hold_buf + st->held, recs, k * sizeof(*recs));
@@ -583,7 +677,9 @@ static void hold_add(struct store *st, const struct plog_rec *recs, size_t n)
 	}
 }
 
-/* New records in: stamped once, here, then written or held. 0 ok, -1 exit 2. */
+/* New records in: stamped once, here, then written or held. 0 ok, -1 exit 2.
+ * Stamped on ARRIVAL, not when finally written, so a record held for 40
+ * minutes still carries the unsynced flag and boot it arrived with. */
 static int take(struct store *st, struct plog_rec *recs, size_t n)
 {
 	int r;
@@ -605,6 +701,9 @@ static int drain(struct store *st)
 	size_t total = st->held;
 	int r;
 
+	/* Write in BATCH-sized pieces, oldest first, and only shift the buffer
+	 * after a piece is safely written: if the card fails again halfway,
+	 * everything not yet written is still in hold_buf, in order. */
 	while (st->held) {
 		size_t k = st->held < BATCH ? st->held : BATCH;
 
@@ -649,7 +748,10 @@ static int fault_retry(struct store *st)
 	return 0;
 }
 
-/* How many records the appender may take in now. */
+/* How many records the appender may take in now. Normally a full BATCH.
+ * During a fault, only what still fits in hold_buf: once it is full we stop
+ * popping, so the RING fills and overruns instead, and the overrun counter
+ * becomes our record of what was lost. */
 static size_t room(const struct store *st)
 {
 	size_t free_ = st->hold_cap - st->held;
@@ -672,6 +774,13 @@ static int pop_ring(struct store *st, struct plog_rec *buf)
 	return 0;
 }
 
+/* T1, once a second:
+ *   1. check the clock sync state (logs on change)
+ *   2. if in a storage fault, maybe retry the hold
+ *   3. first pass of a new boot: write the PM_EV_BOOT record
+ *   4. get records: synth, or attach to the ring, or pop from it
+ *      (a change in ring->overruns becomes a GAP record first)
+ *   5. bump progress for T3, nap 1 s */
 static void *appender(void *arg)
 {
 	struct store *st = arg;
@@ -730,6 +839,9 @@ fail:
 	return NULL;
 }
 
+/* T2: every sync_s seconds, fdatasync the active segment, then enforce the
+ * size/age retention limits. A separate thread so a slow flush on a busy SD
+ * card (it can take 100s of ms) never delays T1's appends. */
 static void *flusher(void *arg)
 {
 	struct store *st = arg;
@@ -743,7 +855,12 @@ static void *flusher(void *arg)
 		if (plog_sync(st->log) != 0) {
 			int e = errno;
 
-			/* fsyncgate: dirty pages may already be dropped, so a retry can't be trusted. Record where, then restart. */
+			/* fsyncgate: dirty pages may already be dropped, so a retry can't be trusted. Record where, then restart.
+			 * ("fsyncgate", PostgreSQL 2018: when fsync fails, Linux may already
+			 * have thrown the dirty pages away and marked them clean, so a second
+			 * fsync "succeeds" without writing anything. The only safe reaction is
+			 * to stop, restart, and let plog_open's CRC scan see what is really on
+			 * disk.) */
 			atomic_store(&st->sync_failed, 1);
 			journal(st, "STORAGE_FAULT op=fdatasync err=%s (%s); exiting for supervisor restart",
 				err_name(e), strerror(e));
@@ -758,7 +875,9 @@ static void *flusher(void *arg)
 	return NULL;
 }
 
-/* T3: beats at HB_PERIOD_S while the appender is looping; a wedged appender goes silent. */
+/* T3: beats at HB_PERIOD_S while the appender is looping; a wedged appender goes silent.
+ * Same design as plant-sampler's T3: silence on purpose when T1 is stuck,
+ * so the supervisor's 5 s silence rule restarts us. */
 static void *heartbeat(void *arg)
 {
 	struct store *st = arg;
@@ -794,6 +913,8 @@ static void *heartbeat(void *arg)
 	return NULL;
 }
 
+/* Same strtoull checks as the sampler: no empty string, no trailing junk,
+ * no leading '-' (strtoull would wrap it to a huge number). */
 static int parse_u64(const char *s, uint64_t *out)
 {
 	char *end;
@@ -819,6 +940,12 @@ static int boot_save(int dirfd, const char *id, unsigned boot)
 /*
  * Boot counter: bumps only when the kernel boot_id changes, so a store
  * restart within one boot keeps its number. 0 = never stamped (old records).
+ *
+ * The kernel makes up a random UUID at every boot (/proc/sys/kernel/random/
+ * boot_id). We keep "<last uuid> <counter>" in <dir>/boot. Same uuid as last
+ * time -> the store restarted but the Pi did not: keep the counter. Different
+ * uuid -> the Pi rebooted: counter + 1. That lets every record say which boot
+ * it came from, which matters because mono_s starts again at 0 each boot.
  */
 static int boot_setup(const char *dir, const char *id_path, uint16_t *out, int *new_boot)
 {
@@ -841,6 +968,7 @@ static int boot_setup(const char *dir, const char *id_path, uint16_t *out, int *
 	if (r < 0)
 		goto out;
 	if (r == 0) {
+		/* %63s fits old[64] with its '\0'; %5u caps the counter at 5 digits. */
 		if (sscanf(line, "%63s %5u%n", old, &cnt, &end) != 2 || line[end] ||
 		    cnt == 0 || cnt > UINT16_MAX) {
 			logmsg("%s/%s: unparseable (\"%s\"); fix or remove it", dir, BOOT_FILE, line);
@@ -877,6 +1005,15 @@ out:
  * handed out and lost from the page cache, so skip them. A store restart in the
  * same boot loses nothing (the page cache survived). Then marks "run" before
  * any append. 0 ok, -1 exit 1.
+ *
+ * The three cases, with plog's recovered next_seq = 500:
+ *   "520 clean" (or no file)  last exit was clean: nothing lost, go on at 500
+ *   "564 run", new boot       power cut / watchdog: 500..563 may have been
+ *                             handed out and lost; skip to 564, log SEQ_GAP
+ *   "564 run", same boot      only the store died; the kernel still has its
+ *                             writes in the page cache, so nothing is lost
+ *   "480 run"                 mark behind the log (should not happen): trust
+ *                             the CRC-checked log, log SEQMARK_STALE
  */
 static int seqmark_start(struct store *st, const char *dir, int new_boot)
 {
@@ -900,6 +1037,8 @@ static int seqmark_start(struct store *st, const char *dir, int new_boot)
 			next, mark - 1, mark - next, st->boot);
 		next = mark;
 	}
+	/* Write "<next + headroom> run" BEFORE the first append, so this run is
+	 * covered from its very first record. */
 	if (new_boot)
 		logmsg("BOOT boot=%u clean=%d next_seq=%" PRIu64, st->boot, clean, next);
 	else
@@ -916,6 +1055,9 @@ static void dir_close(struct store *st)
 	st->dirfd = -1;
 }
 
+/* main: parse flags, open things in an order where each failure exits 1 with
+ * nothing half-done on disk, start the threads, wait for a signal, shut down.
+ * Each early-exit path closes exactly what was opened before it. */
 int main(int argc, char **argv)
 {
 	struct store st = { .sync_s = 60, .synced = -1, .hold_cap = HOLD_DEFAULT,
@@ -928,9 +1070,11 @@ int main(int argc, char **argv)
 	sigset_t set;
 	int sig, opt, hb, new_boot = 0, rc = 0;
 
+	/* Taken first thing: it becomes the BOOT record's timestamp. */
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	st.start_ns = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
 
+	/* --- 1. Flags. Every number is range-checked; bad input -> exit 1. --- */
 	while ((opt = getopt(argc, argv, "d:q:r:B:C:i:b:m:a:H:R:S")) != -1) {
 		switch (opt) {
 		case 'd': dir = optarg; break;
@@ -978,6 +1122,7 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
+	/* --- 2. syslog, signals, heartbeat. --- */
 	/* Storage faults only; lazy CLOEXEC socket, so early-exit paths leak nothing. */
 	openlog("plant-store", LOG_PID, LOG_DAEMON);
 
@@ -997,6 +1142,8 @@ int main(int argc, char **argv)
 	}
 	logmsg("heartbeat %s", hb ? "enabled" : "disabled (no " HB_ENV ")");
 
+	/* --- 3. Open in order: mqueue, log (runs crash recovery: CRC scan,
+	 *        torn tail cut off), boot counter, seqmark. --- */
 	/* Before plog_open: a bad queue fails startup before anything touches disk. */
 	st.mq = mq_setup(mq_name);
 	if (st.mq == (mqd_t)-1) {
@@ -1030,6 +1177,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	/* --- 4. Threads. If a later one fails, stop and join the earlier ones
+	 *        before returning, so no thread outlives the resources it uses. --- */
 	if (pthread_create(&t1, NULL, appender, &st) != 0) {
 		logmsg("pthread_create appender failed");
 		dir_close(&st);
@@ -1060,8 +1209,11 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	/* --- 5. Wait for SIGTERM/SIGINT (or die_async's self-SIGTERM). --- */
 	if (sigwait(&set, &sig) != 0)
 		logmsg("sigwait failed; shutting down");
+	/* --- 6. Shutdown: stop + join all threads (T1 does a last ring drain),
+	 *        then plog_close (final fdatasync), then mark "clean". --- */
 	atomic_store(&st.stop, 1);
 	pthread_join(t1, NULL);
 	pthread_join(t2, NULL);
