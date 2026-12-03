@@ -65,7 +65,7 @@ they start it. To take one: add it under your name below, commit
   plantmon/include/plantmon_uapi.h, plantmon/include/proto.h
 - tests and evidence: plantmon/tests/, plantmon/eval/
 
-**Larry Ornelas**: (no claims yet)
+**Larry Ornelas**
 - analysis: plantmon/analyzer/
 - plumbing: plantmon/config/plantmon.conf, plantmon/Makefile,
   plantmon/scripts/install.sh

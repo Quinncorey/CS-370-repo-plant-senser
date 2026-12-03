@@ -14,18 +14,20 @@ Status as of 2026-12-02: off-Pi work is green (26/26 test + asan, 2026-11-19).
 Size 2026-12-02 (git-tracked, raw lines incl. comments/blanks): C 15,552 (.c 14,423 +
 .h 1,129) = product 7,553 + tests 7,999; plus web 200, Makefile 272, scripts 131,
 SQL 70. Analyzer is a 75-line stub.
-THE BOARD WORKS (2026-12-02, Larry, per Quinn): Larry has the Pi 5 up with both
-sensors (transcripts/larry/M3/sensor-debug-transcript.jsonl, pushed today). On-Pi
-work is unblocked. The on-board evidence (i2cdetect, dmesg, driver names) isn't in
-the repo yet. Still missing: plant-analyzer, our daemons run on the Pi, the 48 h soak.
+SENSORS NOT ON THE PI YET (corrected 2026-12-02, Larry's Pi 5 PROMPTLOG entry): both
+sensors work, but wired to the Pico 2 W, not the Pi. On the Pi, i2cdetect -y 1 is
+empty and no real reading has reached our daemons. Decided: option B (Pico sends one
+line per second over USB serial; plant-sampler reads it). Next: check /dev/ttyACM0,
+fix the line format, serial-reader plan (Quinn's OK, sampler is Quinn's claim).
+Still missing: the sensor path, plant-analyzer, our daemons on the Pi, the 48 h soak.
 Due date: ________ (fill in). Larry's analyzer handoff deadline: 2026-12-09.
 Critical path: analyzer + sensors on the Pi -> 48 h soak -> EVALUATION.md numbers.
 
 Group files:
 [ ] Repo: source + .git, 40+ worthwhile commits across both partners, NO squash.
     2026-12-02 (evening): 107 commits on origin/main (Quinn 95, Larry 12). Larry's are
-    transcripts, memos and merges only; his analyzer / Pi work needs to land as his own commits.
-    Pull origin/main first (Larry's e57d5f7 is not on this branch).
+    transcripts, memos, PROMPTLOG and merges only; his analyzer / Pi work needs to land
+    as his own commits.
 [ ] README.md: clean Pi -> running system (set up the Pi, attach sensors, build, run).
     Sections 1, 2, 6, 7 still say [Pi: not yet run]; fill them from Larry's bring-up
     (wiring photo/table, Pi 5 OS + i2c enable, real driver names from dmesg).
@@ -57,11 +59,13 @@ Per-partner files (Quinn AND Larry, each):
       sensor-debug transcript (e57d5f7) or his analyzer; (2) a hardware episode
       where Larry's real output (dmesg, i2cdetect) drove a fix, or join him at the
       Pi. Also: the 11-11..14 entry still says "Commit: pending"; fill in the hash.
-    Larry: no PROMPTLOG yet. His sensor-debug transcript is the obvious hardware episode.
-    Decide: one shared file with a section per partner, or two files.
+    Larry: 6 episodes (2026-12-02). Have: review of Quinn's work (12-02, three episodes),
+      hardware feedback (12-02 Pi 5 first run: i2cdetect, pinctrl), revised plan (12-02,
+      option B). Missing: a rejected or modified diff (the analyzer is the natural place).
 [ ] REFLECTION, one page each: each partner writes their own (REFLECTION-quinn.md,
     REFLECTION-larry.md is a stub).
-[ ] .jsonl transcripts copied out: Larry analyzer + Pi sessions. Quinn: recopy
+[ ] .jsonl transcripts copied out: Larry analyzer sessions and any later Pi sessions
+    (M4 Pi sessions and the M5 review are in). Quinn: recopy
     c39a06c2 at the end of this session, and copy any later sessions.
 
 Larry (needs doing by Larry; Quinn can't on the board):
@@ -71,7 +75,6 @@ Larry (needs doing by Larry; Quinn can't on the board):
     own "M5: claim analysis" commit.
 [ ] ON-PI CHECKLIST (below), hardware bring-up evidence into the repo.
 [ ] Start the 48 h soak; send raw logs.
-[ ] Review one of Quinn's PROMPTLOG episodes (FOR LARRY: REPLAY AND REVIEWS below).
 
 Quinn, doable now off-Pi:
 [ ] EVALUATION.md: mechanism comparisons.
@@ -149,11 +152,9 @@ FOR LARRY: proto.h QUESTIONS  (moved from the UI section 2026-11-09; proto.h is 
 -----------------------------  cross-boundary contract and analysis is unclaimed)
 [ ] Raise with Larry (proto.h): eval #7 needs an EVENT push on a button press; proto.h
     only promises one on a state change.  (new)
-[ ] Raise with Larry (proto.h): after silence the UI reconnects, and the analyzer sends a
-    SNAPSHOT on every accept, so an analyzer whose model pass hangs but whose socket
-    still accepts would look "recovered" every 150 s. Options: the snapshot's
-    data_age_s / PM_RS_STALE carries the truth (UI shows the age), or the UI stays
-    SILENT until a PERIODIC or EVENT push arrives.  (new)
+[ ] Quinn's OK on Larry's pick (PROMPTLOG 2026-12-02 review): after silence the UI stays
+    SILENT until a PERIODIC or EVENT push arrives; a reconnect SNAPSHOT doesn't clear it
+    (a hung model pass can't look "recovered"). Left: proto.h comment + plant-ui change.
 
 
 FOR LARRY: REPLAY AND REVIEWS  (added 2026-11-14 by Quinn's session)
@@ -173,17 +174,13 @@ FOR LARRY: REPLAY AND REVIEWS  (added 2026-11-14 by Quinn's session)
     speed limit comes from the store draining the ring once a second, and
     REPLAY_DONE logs the speed actually reached. Tested end to end by
     tests/test_replay.c.
-[ ] Larry reviews three PROMPTLOG.md episodes from Quinn's sessions (each partner
-    logs and reviews at least one across the boundary):
-      2026-10-24 store mq doorbell                        (PROMPTLOG.md:1)
-      2026-10-26 boot marker and SEQ_GAP after a power cut (PROMPTLOG.md:27)
-      2026-11-02..05 supervisor SIGKILL on silence, -T     (PROMPTLOG.md:88)
 
 
 BLOCKED ON THE PI  (gathered 2026-11-08; Larry has the board, which isn't working yet)
 ----------------------------------------------------------------------------------------
-UNBLOCKED 2026-12-02: Larry has the board working with both sensors. Everything below
-can now run; tick each item only with real output pasted (dmesg, i2cdetect, logs).
+PARTLY UNBLOCKED 2026-12-02: the Pi 5 boots and runs our code, but the sensors are on
+the Pico (see the status at the top). Items that don't need sensor readings (watchdog,
+LED, dashboard) can run now; tick each item only with real output pasted.
 Everything that can't be done or ticked without a working Pi, moved here unchanged and
 grouped by the milestone it belongs to.
 
@@ -203,8 +200,6 @@ Hardware bring-up  [L]   (unticked 2026-10-28: the board isn't working yet)
     /dev/null). Readings only go to -v and the log until T2.
     To tick: on-Pi check (i2cdetect 0x48/0x76, gpioinfo chip for GPIO27, BME280 ID 0x60,
     NACK errno, 60 s -v run with probe dip, breath on BME280, button press).
-[ ] Keep dmesg / timing / i2cdetect evidence for the PROMPTLOG hardware-loop episode.
-    Waiting on a working board (Larry has the Pi); same run as the T1 on-Pi check.
 
 From M4 (feature freeze):
 [ ] Full pipeline on the Pi with real sensors.
