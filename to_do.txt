@@ -13,21 +13,21 @@ TPD3: FINAL SUBMISSION CHECKLIST  (added 2026-12-02, from the TPD3 handout)
 Status as of 2026-12-02: off-Pi work is green (26/26 test + asan, 2026-11-19).
 Size 2026-12-02 (git-tracked, raw lines incl. comments/blanks): C 15,552 (.c 14,423 +
 .h 1,129) = product 7,553 + tests 7,999; plus web 200, Makefile 272, scripts 131,
-SQL 70. Analyzer is a 75-line stub.
+SQL 70. Analyzer: built 2026-12-02 (A1-A6, branch LarryAnalyzer, 8 commits).
 SENSORS NOT ON THE PI YET (corrected 2026-12-02, Larry's Pi 5 PROMPTLOG entry): both
 sensors work, but wired to the Pico 2 W, not the Pi. On the Pi, i2cdetect -y 1 is
 empty and no real reading has reached our daemons. Decided: option B (Pico sends one
 line per second over USB serial; plant-sampler reads it). Next: check /dev/ttyACM0,
 fix the line format, serial-reader plan (Quinn's OK, sampler is Quinn's claim).
-Still missing: the sensor path, plant-analyzer, our daemons on the Pi, the 48 h soak.
-Due date: ________ (fill in). Larry's analyzer handoff deadline: 2026-12-09.
-Critical path: analyzer + sensors on the Pi -> 48 h soak -> EVALUATION.md numbers.
+Still missing: the sensor path, our daemons on the Pi, the 48 h soak.
+Due date: ________ (fill in).
+Critical path: sensors on the Pi -> 48 h soak -> EVALUATION.md numbers.
 
 Group files:
 [ ] Repo: source + .git, 40+ worthwhile commits across both partners, NO squash.
     2026-12-02 (evening): 107 commits on origin/main (Quinn 95, Larry 12). Larry's are
-    transcripts, memos, PROMPTLOG and merges only; his analyzer / Pi work needs to land
-    as his own commits.
+    transcripts, memos, PROMPTLOG and merges; his 8 analyzer commits are on branch
+    LarryAnalyzer (pushed 2026-12-02, PR to open/merge). His Pi work still needs to land.
 [ ] README.md: clean Pi -> running system (set up the Pi, attach sensors, build, run).
     Sections 1, 2, 6, 7 still say [Pi: not yet run]; fill them from Larry's bring-up
     (wiring photo/table, Pi 5 OS + i2c enable, real driver names from dmesg).
@@ -35,11 +35,13 @@ Group files:
 [ ] DESIGN.md: final pass; analyzer sections as built (see M5 Documents below).
 [ ] EVALUATION.md, 3-4 pages (today ~2,400 words, mostly "Not yet run"). Needs:
     [ ] Timing, idle AND loaded (stress-ng on all 4 cores), on the Pi: #1 tick jitter
-        (24 h, real sensors) and #7 button -> dashboard (needs the analyzer).
+        (24 h, real sensors) and #7 button -> dashboard (the analyzer pushes an EVENT
+        on every press since 2026-12-02).
     [ ] CPU and RSS per process: idle, and throughout the 48 h soak (pidstat -u -r 10 s).
-        Have: 1 h off-Pi [SYNTH] 2026-11-10 (#9), no analyzer.
+        Have: 1 h off-Pi [SYNTH] 2026-11-10 (#9), without the analyzer; rerun with it.
     [ ] One domain-specific metric: forecast accuracy (predicted vs actual time to
-        threshold). Needs the analyzer + one real drying cycle. Fallback: replay error.
+        threshold). Needs one real drying cycle. Fallback: replay error (a 26 h made-up
+        curve replayed 2026-12-02 gave forecasts within 1 % of the truth, Larry's session).
     [ ] Fault injection, still to add: #5 watchdog (Pi), #4 at 10x per daemon, real
         sensor unplugs (#6) and power pulls (#3) on the Pi.
     [ ] Mechanism comparisons: D (plog vs SQLite/plain write, fsync cost) and E
@@ -61,7 +63,9 @@ Per-partner files (Quinn AND Larry, each):
       Pi. Also: the 11-11..14 entry still says "Commit: pending"; fill in the hash.
     Larry: 6 episodes (2026-12-02). Have: review of Quinn's work (12-02, three episodes),
       hardware feedback (12-02 Pi 5 first run: i2cdetect, pinctrl), revised plan (12-02,
-      option B). Missing: a rejected or modified diff (the analyzer is the natural place).
+      option B). Missing: a rejected or modified diff. Candidates from the 2026-12-02
+      analyzer session: the button test that passed with the button EVENT removed (caught
+      by a mutant), or the revised plan (one poll loop instead of T1-T4 + mutex).
 [ ] REFLECTION, one page each: each partner writes their own (REFLECTION-quinn.md,
     REFLECTION-larry.md is a stub).
 [ ] .jsonl transcripts copied out: Larry analyzer sessions and any later Pi sessions
@@ -69,46 +73,36 @@ Per-partner files (Quinn AND Larry, each):
     c39a06c2 at the end of this session, and copy any later sessions.
 
 Larry (needs doing by Larry; Quinn can't on the board):
-[ ] Claim analysis in CLAUDE.md, build plant-analyzer (handoff-for-larry.md A1-A6).
-    2026-12-02: CLAUDE.md now lists analysis + plumbing under Larry (added in Quinn's
-    commit 4840649; the header still says "(no claims yet)"). Larry confirms with his
-    own "M5: claim analysis" commit.
 [ ] ON-PI CHECKLIST (below), hardware bring-up evidence into the repo.
 [ ] Start the 48 h soak; send raw logs.
 
 Quinn, doable now off-Pi:
 [ ] EVALUATION.md: mechanism comparisons.
 [ ] Review one of Larry's episodes (analyzer or sensor bring-up) once it exists.
-[ ] Once the analyzer exists: uncomment it in systemd/plantmon.service.
+[ ] Review + merge LarryAnalyzer, then uncomment the analyzer in systemd/plantmon.service
+    and drop the TODO(Larry) comment in replayer(). Answer (Larry, 2026-12-02): keep
+    recording time. The analyzer only compares mono_s between records (rates); data age
+    and staleness use its own clock since the newest record arrived, never mono_s.
 
 
 M4 (Week 14): FEATURE FREEZE, 48 h SOAK BEGINS
 (the build must run for an hour first: `make soakcheck`)
 -------------------------------------------------------
-Analyzer: plant-analyzer  [L]
-[ ] Update the PLAN header to ruling 3: input is the store's 8 B mq doorbell + reading the
-    log (not 10 s summaries from the sampler), records already hold percent (no raw
-    conversion), UDS is subscribe/push (not status replies).
-[ ] Startup: load profiles, rebuild the 24 h window from the log (plog_iter_*),
-    MODEL_RELOADED records=...; NOT_READY if the log can't be read.
-[ ] T1 mq_receive ingest -> fixed-size window (no allocation per message).
-[ ] T2 model, once a minute: least-squares slope, time-to-threshold forecast,
-    temp/humidity fusion, watering-jump detection, FSM with STATE log lines.
-    Excludes invalid soil readings and makes no watering decision on a probe fault.
-[ ] T3 UDS server: push 1/min + events; relay control (<= 4/day, 30 s cap).
-[ ] T4 heartbeat; SIGHUP reload (PROFILE_LOAD_FAILED using=previous|default).
-[ ] Relay (only if kept): RELAY_TIMEOUT, WATERING_NO_EFFECT.
-[ ] Button + automatic jump detection combined; a forgotten press leaves jump detection.  (new)
-[ ] OR the PS_F_* flags into every message (SYNTH/REPLAY stay labeled).
-[ ] No network, no LLM, no pretrained models (graded boundary).
-[ ] Tests: replay synthesized/recorded drying curves; the forecast lands within the chosen
-    error bound; the state follows the curve; kill -9 + SIGHUP keep the forecast.
-[ ] Decide how to measure forecast accuracy (predicted vs actual).
+Analyzer: plant-analyzer  [L]   (built 2026-12-02, A1-A6; relay decided out of scope)
+[ ] Forecast accuracy method: the analyzer logs one MODEL line a minute (soil, rate_h,
+    ttt_s). Decide the score: e.g. at each MODEL line, predicted ttt vs the time the soil
+    actually reached the species minimum in the same run (needs one real drying cycle).
+[ ] Hysteresis at thresholds: the state can flip-flop while soil sits right at a species
+    limit (WATER_NOW/OVERWATERED use the newest reading). Decide before the soak.
+[ ] Known, decide if it matters: after a restart the rebuild counts as fresh data, so a
+    restarted analyzer shows the old state for up to 30 s before STALE (store also down).
+[ ] Temp/humidity only flag ENV_WARNING; they don't scale the forecast yet (plan: measure
+    first, then decide whether a correction factor is worth it).
 
 Build, config, deploy  [L drafts, Q reviews]
 [ ] Makefile: add sampler, analyzer, supervisor, plant-ui, plantctl to `all` and to
     test/asan/memcheck; add `install`, `deploy PI=pi@<host>`, and `soakcheck` (1 h).
-    Left: analyzer, install (must copy ui/web to /usr/local/share/plantmon/web,
+    Left: install (must copy ui/web to /usr/local/share/plantmon/web,
     plant-ui's default -w), deploy, soakcheck.
 [ ] scripts/install.sh: binaries, systemd unit, tmpfiles, sysctl (mqueue). Add the
     module + overlay + udev rule only if the kernel module stays.
@@ -118,8 +112,9 @@ Build, config, deploy  [L drafts, Q reviews]
 [ ] Mark each command "real" in CLAUDE.md once it exists.
 
 Integration:
-[ ] Full pipeline under the supervisor in -S mode on the lab machine, with the REAL
-    analyzer (1 h runs with fake_analyzer passed 2026-11-07 / 11-19; see EVALUATION.md).
+[ ] Full pipeline under the supervisor in -S mode on the lab machine, 1 h, with the REAL
+    analyzer (1 h runs with fake_analyzer passed 2026-11-07 / 11-19; see EVALUATION.md;
+    the real analyzer has only had short runs: 26 h replay at ~650x, 2026-12-02).
     Known: lines from different daemons can interleave on the shared stderr.
 [ ] make soakcheck (1 h). Template: the 2026-11-19 hand run; written with the Makefile
     target (plumbing, Larry).
@@ -137,8 +132,9 @@ Soak and evaluation:
     detection, optional actuator, pressure).
 
 Documents and process:
-[ ] DESIGN.md: analyzer sections as built, once plant-analyzer exists (every other
-    M2 fix is in, changelog rows 1-12).
+[ ] DESIGN.md: analyzer sections as built (plant-analyzer exists since 2026-12-02; the
+    header of analyzer/plant-analyzer.c and analyzer/model.h describe it). Every other
+    M2 fix is in, changelog rows 1-12.
 
 
 M6 (Weeks 15-16): DEMO DAY
@@ -148,32 +144,13 @@ M6 (Weeks 15-16): DEMO DAY
 [ ] Practice a small live modification in your own subsystem.
 
 
-FOR LARRY: proto.h QUESTIONS  (moved from the UI section 2026-11-09; proto.h is a
------------------------------  cross-boundary contract and analysis is unclaimed)
-[ ] Raise with Larry (proto.h): eval #7 needs an EVENT push on a button press; proto.h
-    only promises one on a state change.  (new)
+FOR QUINN: proto.h + plant-ui  (Larry's proto.h decisions, 2026-12-02; proto.h is a
+------------------------------  cross-boundary contract, so Quinn reviews)
+[ ] Quinn reviews the proto.h comment in 8a2d37e (LarryAnalyzer): EVENT is also pushed on
+    a button press, even when the state doesn't change (Larry's decision, for eval #7).
 [ ] Quinn's OK on Larry's pick (PROMPTLOG 2026-12-02 review): after silence the UI stays
     SILENT until a PERIODIC or EVENT push arrives; a reconnect SNAPSHOT doesn't clear it
     (a hung model pass can't look "recovered"). Left: proto.h comment + plant-ui change.
-
-
-FOR LARRY: REPLAY AND REVIEWS  (added 2026-11-14 by Quinn's session)
---------------------------------------------------------------------
-[ ] Raise with Larry (analyzer): what mono_s should replayed records carry? Today
-    plant-sampler -R sets mono_s = CLOCK_MONOTONIC at start + the row's offset in the
-    recording, so at -x 100 the records run ahead of the real clock (10 s of
-    recording per 0.1 s). That keeps the analyzer's rates (soil change per second)
-    true to the recording; the push time would make them 100x too steep. Is
-    recording time what the analyzer wants, and does anything in it compare mono_s
-    to its own clock (data age, staleness)? Marked TODO(Larry) in replayer() in
-    plantmon/sampler/plant-sampler.c.
-[ ] For Larry, usable now: replay mode for testing the analyzer off-Pi.
-      plant-sampler -R recording.csv [-x 1..1000] -r <ring>
-    CSV format in plantmon/sampler/replay.h (t_s,soil_pct,temp_c,rh_pct,watered).
-    Every record has PS_F_REPLAY and every log line ends in [REPLAY]. The ~640x
-    speed limit comes from the store draining the ring once a second, and
-    REPLAY_DONE logs the speed actually reached. Tested end to end by
-    tests/test_replay.c.
 
 
 BLOCKED ON THE PI  (gathered 2026-11-08; Larry has the board, which isn't working yet)
