@@ -298,3 +298,40 @@
 - Transcripts: transcripts/larry/M4/plantmon-pi-conversation.jsonl and the Claude Code
   session aadf0e94. Claude first copied aadf0e94 into transcripts/quinn/M4/ because the
   git commits on that machine are Quinn's; I corrected it to Larry's folder.
+
+## 2026-12-02: Larry's session: review of three of Quinn's episodes (plus the proto.h question)
+- How I did it: Claude broke each "needs Larry's review" entry into its concepts, checked
+  them against the code (proto.h, plantmon_uapi.h, plant-supervisor.c, to_do.txt) and asked
+  me a question on each. My answers are below. Where I said I didn't follow and told Claude
+  to pick, the entry says so and gives Claude's reason, which I accepted.
+- 2026-10-24 store mq doorbell (and its 10-28 reversal). The doorbell works for testing,
+  but before the final design we should look at more options for how the analyzer finds
+  out about new records. Leaving proto.h unchanged and fixing the store to match it (a full
+  queue drops the doorbell and counts it) was the right call. The analyzer reads from its
+  own place in the log, so a dropped doorbell loses nothing.
+- 2026-10-26 boot marker and SEQ_GAP (my picks, made by Claude at my request):
+  - Approved: pm_event.rsvd0 becomes detail, and PM_EV_BOOT / PM_BOOT_CLEAN are added in
+    plantmon_uapi.h. The struct size is unchanged and the byte was reserved, so nothing
+    else breaks.
+  - An upper bound on lost records is good enough: 64 seqs at 10 s is at most about
+    11 minutes, small next to the planned 12 h slope window.
+  - Taken on as the analyzer's job: restart the slope fit at a PM_EV_BOOT record or a seq
+    jump, so the line isn't drawn across a power cut.
+- 2026-11-02..05 supervisor, SIGKILL on silence and -T:
+  - My concern is that killing with no grace period hurts the analyzer. What makes it
+    hurt less is already in the analyzer's plan: on restart it rebuilds each plant's
+    window from the store's log (MODEL_RELOADED), and it only reads the log, so a kill
+    loses no data, only a few seconds of forecast. I'll build that rebuild as part of the
+    analyzer, not skip it.
+  - -T is fine: it only shortens timers in tests (it needs -W), and the real-timing
+    test still ran, so no data is affected.
+  - Watchdog: the check (eval #5) is a fault test. We deliberately hang the supervisor
+    (SIGSTOP) to fake a fatal error and confirm that the Pi resets within 15-17 s. I'll
+    run it on the board, since I have the Pi.
+- Open proto.h question from 2026-11-11 (picked by Claude at my request): after silence,
+  the UI stays SILENT until a PERIODIC or EVENT push arrives; a reconnect SNAPSHOT doesn't
+  clear it. Reason: PERIODIC is only sent after a model pass, so a hung model can't look
+  "recovered", while data_age_s only counts from the newest aggregate and would still
+  look fresh. This is a proto.h comment change plus a plant-ui change on Quinn's side,
+  so it needs Quinn's OK.
+- Transcript: transcripts/larry/M5/06aaffc0-4568-490f-9477-6561561515b4.jsonl.
