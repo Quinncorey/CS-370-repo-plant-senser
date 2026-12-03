@@ -30,7 +30,7 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/test_pipeline $(BUILD)/bin/test_replay $(BUILD)/bin/fake_child $(BUILD)/bin/test_supervisor \
              $(BUILD)/bin/fake_analyzer $(BUILD)/bin/test_plantctl $(BUILD)/bin/test_led_pattern \
              $(BUILD)/bin/test_ui $(BUILD)/bin/test_http $(BUILD)/bin/plog_count $(BUILD)/bin/test_logline \
-             $(BUILD)/bin/test_window $(BUILD)/bin/test_model
+             $(BUILD)/bin/test_window $(BUILD)/bin/test_model $(BUILD)/bin/test_analyzer
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
@@ -91,6 +91,10 @@ $(BUILD)/bin/test_sampler: $(BUILD)/tests/test_sampler.o $(DB_OBJS)
 $(BUILD)/bin/test_window: $(BUILD)/tests/test_window.o $(BUILD)/analyzer/window.o
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/bin/test_analyzer: $(BUILD)/tests/test_analyzer.o $(PLOG_OBJS) $(DB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE) -o $@
 
 $(BUILD)/bin/test_model: $(BUILD)/tests/test_model.o $(BUILD)/analyzer/model.o $(BUILD)/analyzer/window.o
 	@mkdir -p $(dir $@)
@@ -224,6 +228,7 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_agg
 	$(BUILD)/bin/test_window
 	$(BUILD)/bin/test_model
+	$(BUILD)/bin/test_analyzer $(BUILD)/bin/plant-analyzer data
 	$(BUILD)/bin/test_ring_prod
 	$(BUILD)/bin/test_synth
 	$(BUILD)/bin/test_pipeline $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler data $(BUILD)/bin/plant-supervisor
@@ -263,6 +268,8 @@ memcheck: all $(TESTS)
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_agg
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_window
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_model
+	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
+		$(BUILD)/bin/test_analyzer $(BUILD)/bin/plant-analyzer data
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_ring_prod
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_synth
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
