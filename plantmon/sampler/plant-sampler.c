@@ -3,8 +3,8 @@
  * T1, T2, T3, -S, calibration (-c, SIGHUP) and ring setup are implemented.
  * Owner: Quinn (capture). Producer side of the shm ring.
  *
- * usage: plant-sampler [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring] [-S [-P secs]]
- *                      [-R replay.csv [-x speed]] [-v]
+ * usage: plant-sampler [-I i2c_dev | -U tty] [-G gpiochip] [-c plants.db] [-r ring]
+ *                      [-S [-P secs]] [-R replay.csv [-x speed]] [-v]
  *   -I  I2C bus (default /dev/i2c-1)
  *   -G  GPIO chip holding GPIO27 (Pi 5: gpiochip0 or gpiochip4 depending on the
  *       kernel; confirm with gpioinfo on the board)
@@ -26,6 +26,12 @@
  *       stopped, so the supervisor doesn't restart it and replay it all again.
  *   -x  -R speed, 1..1000 (default 1). Never drops: a full ring makes it wait, so
  *       the store's 1 Hz drain caps it near 640x; REPLAY_DONE logs the speed reached
+ *   -U  read the sensors from a Pico 2 W on this USB serial tty (e.g. /dev/ttyACM0)
+ *       instead of I2C: the BME280 and soil probe are wired to the Pico, which prints
+ *       one "PM1 ..." line per second (format: pico.h). Soil is then the Pico's
+ *       12-bit count, so plants.db must be calibrated on that scale. Not with -S/-R.
+ *       The button stays on the Pi's GPIO27. Added 2026-12-04 in Larry's session
+ *       (option B, PROMPTLOG 2026-12-02).
  *   -v  print each 1 Hz reading (bring-up only; no effect with -R)
  *
  * In:  ADS1115 (0x48) and BME280 (0x76) through ioctl(I2C_RDWR) on the stock i2c-dev
@@ -62,6 +68,16 @@
  *
  * Ring lifecycle: the sampler creates, reuses or replaces "/plantmon-ring" exactly as
  * ring.h describes; the supervisor unlinks it.
+ *
+ * With -U, T1 also polls the tty and keeps the newest good line (pico_drain). Each
+ *      tick uses that line if it is new since the last tick and under PICO_STALE_S
+ *      old; otherwise soil is missing. The Pico's 1 s and our 1 s are separate
+ *      clocks, so a tick now and then has no new line (one fewer read that window).
+ *      PICO_LOST reason=silent|eof|err|open once per outage, the tty reopened every
+ *      BUS_RETRY_S, PICO_RECOVERED on the first good line after it.
+ *      PICO_GAP lost=N (seq skipped), PICO_RESTART (seq went back: Pico rebooted),
+ *      PICO_BAD_LINES total=N (at most once a minute). A line without the BME280
+ *      (t=- or rh=-) gives SENSOR_FAULT bme280 reason=pico_missing.
  *
  * Log lines: SENSOR_FAULT soil reason=range|flat value=...;
  *   SENSOR_FAULT bme280 reason=nack|id|range; ADC_TIMEOUT count=N / ADC_RECOVERED;
@@ -115,6 +131,7 @@
 #include "button.h"
 #include "heartbeat.h"
 #include "i2c.h"
+#include "pico.h"
 #include "plantdb.h"
 #include "replay.h"
 #include "ring_prod.h"
@@ -133,6 +150,8 @@
 #define SYNTH_CYCLE_DEFAULT  600u
 #define SYNTH_CYCLE_MAX      604800u   /* one week */
 #define SYNTH_SEED           1u     /* fixed seed: every -S run gives the same data, so tests can compare */
+#define PICO_STALE_S         3u     /* -U: no new line for this long = PICO_LOST reason=silent */
+#define PICO_BAD_LOG_TICKS   60u    /* repeat PICO_BAD_LINES at most once a minute */
 
 /* Globals, not struct fields, because logmsg() is called from places that
  * do not have the sampler struct. Set once before any thread starts, never
@@ -175,6 +194,17 @@ struct sampler {
 	int i2c;                 /* bus fd; -1 while the bus is stuck */
 	int tfd;                 /* 1 Hz timerfd */
 	int btn;                 /* GPIO27 line fd; -1 if the button is unavailable */
+	const char *pico_path;   /* -U: sensors come from the Pico on this tty, not I2C */
+	int pico;                /* T1 only: the tty fd; -1 while lost */
+	struct pico_rx prx;      /* T1 only: line assembler + newest reading */
+	uint64_t pico_used;      /* T1 only: prx.good when tick() last took a line */
+	uint64_t pico_seen;      /* T1 only: prx.good at the last seq check */
+	uint64_t pico_last_ns;   /* T1 only: CLOCK_MONOTONIC of the newest good line (or the open) */
+	uint64_t pico_bad;       /* T1 only: prx.bad when PICO_BAD_LINES was last logged */
+	uint64_t pico_bad_tick;  /* T1 only: tick of that log line */
+	uint32_t pico_seq;       /* T1 only: seq of the newest line */
+	int pico_have_seq;       /* T1 only: pico_seq is set (not right after an open) */
+	int pico_lost;           /* T1 only: PICO_LOST logged, PICO_RECOVERED not yet */
 	struct bme280_calib cal; /* trim constants read from the BME280's own ROM */
 	int bme_ok;              /* probed and configured; may trigger */
 	int bme_pending;         /* triggered last tick; fetch this tick */
@@ -434,6 +464,129 @@ static void queue_press(struct sampler *s, uint64_t ts_ns)
 	pthread_mutex_unlock(&s->lock);
 }
 
+static uint64_t ts_ns(const struct timespec *t)
+{
+	return (uint64_t)t->tv_sec * 1000000000u + (uint64_t)t->tv_nsec;
+}
+
+/* -U: the Pico's tty failed (unplugged: EIO, or hung up: EPIPE). Close it; tick()
+ * reopens every BUS_RETRY_S. Logged once per outage. */
+static void pico_down(struct sampler *s, int rc)
+{
+	close_fd(&s->pico, "pico tty");
+	if (s->pico_lost)
+		return;
+	s->pico_lost = 1;
+	if (rc == -EPIPE)
+		logmsg("PICO_LOST reason=eof");
+	else
+		logmsg("PICO_LOST reason=err err=%s", strerror(-rc));
+}
+
+/* -U: (re)open the tty. A missing Pico is not fatal: logged once, retried by tick(). */
+static void pico_reopen(struct sampler *s)
+{
+	struct timespec now;
+	int fd = pico_open(s->pico_path);
+
+	if (fd < 0) {
+		if (!s->pico_lost) {
+			s->pico_lost = 1;
+			logmsg("PICO_LOST reason=open err=%s", strerror(-fd));
+		}
+		return;
+	}
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	s->pico = fd;
+	pico_rx_reset(&s->prx);
+	s->pico_used = s->pico_seen = s->pico_bad = 0;
+	s->pico_have_seq = 0;
+	s->pico_last_ns = ts_ns(&now);  /* the silence clock starts at the open */
+	logmsg("PICO_OPEN %s", s->pico_path);
+}
+
+/* -U, in T1 when the tty is readable: take in every complete line, then check the
+ * seq numbers. lost = how far seq ran ahead of the lines we actually got. */
+static void on_pico(struct sampler *s, short revents)
+{
+	struct timespec now;
+	uint64_t got;
+	uint32_t seq;
+	int rc = pico_drain(s->pico, &s->prx);
+
+	if (rc < 0) {
+		pico_down(s, rc);
+		return;
+	}
+	if (rc == 0 && (revents & (POLLHUP | POLLERR)) && !(revents & POLLIN)) {
+		pico_down(s, -EPIPE);  /* hung up with nothing to read: don't spin on it */
+		return;
+	}
+	if (s->prx.bad != s->pico_bad &&
+	    (s->pico_bad == 0 || s->ticks - s->pico_bad_tick >= PICO_BAD_LOG_TICKS)) {
+		logmsg("PICO_BAD_LINES total=%" PRIu64, s->prx.bad);
+		s->pico_bad = s->prx.bad;
+		s->pico_bad_tick = s->ticks;
+	}
+	if (rc == 0)
+		return;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	s->pico_last_ns = ts_ns(&now);
+	got = s->prx.good - s->pico_seen;
+	seq = s->prx.last.seq;
+	if (s->pico_have_seq) {
+		uint64_t expect = (uint64_t)s->pico_seq + got;
+
+		if (seq <= s->pico_seq)
+			logmsg("PICO_RESTART seq=%" PRIu32 " was=%" PRIu32, seq, s->pico_seq);
+		else if (seq > expect)
+			logmsg("PICO_GAP lost=%" PRIu64, seq - expect);
+	}
+	s->pico_seen = s->prx.good;
+	s->pico_seq = seq;
+	s->pico_have_seq = 1;
+}
+
+/* -U part of tick(): the newest line, if it is new and fresh. Leaves *soil_rc at
+ * its "missing" value otherwise. */
+static void pico_tick(struct sampler *s, const struct timespec *now, int16_t *raw,
+		      int *soil_rc, struct bme280_reading *rd, int *have_bme)
+{
+	uint64_t age;
+
+	if (s->pico < 0) {
+		if (s->ticks % BUS_RETRY_S == 0)
+			pico_reopen(s);
+		return;
+	}
+	age = ts_ns(now) - s->pico_last_ns;
+	if (age >= (uint64_t)PICO_STALE_S * 1000000000u) {
+		if (!s->pico_lost) {
+			s->pico_lost = 1;
+			logmsg("PICO_LOST reason=silent");
+		}
+		return;
+	}
+	if (s->prx.good == s->pico_used)
+		return;  /* no new line since the last tick: one fewer read this window */
+	s->pico_used = s->prx.good;
+	if (s->pico_lost) {
+		s->pico_lost = 0;
+		logmsg("PICO_RECOVERED");
+	}
+	*raw = s->prx.last.soil;
+	*soil_rc = 0;
+	if (s->prx.last.have_bme) {
+		rd->temp = s->prx.last.temp;
+		rd->rh = s->prx.last.rh;
+		*have_bme = 1;
+		bme_status(s, 0, 0);  /* logs SENSOR_RECOVERED bme280 after a fault */
+	} else if (!s->bme_fault) {
+		s->bme_fault = 1;
+		logmsg("SENSOR_FAULT bme280 reason=pico_missing");
+	}
+}
+
 /* One 1 Hz tick of T1:
  *   1. timestamp first, so the time recorded is when the read began
  *   2. get readings: from synth (-S) or from the real chips
@@ -470,6 +623,8 @@ static void tick(struct sampler *s)
 			logmsg("BUTTON_PRESS ts_ns=%" PRIu64 " (synth watering)", ts);
 			queue_press(s, ts);
 		}
+	} else if (s->pico_path) {
+		pico_tick(s, &now, &raw, &soil_rc, &rd, &have_bme);
 	} else {
 		/* Bus stuck: try to reopen every 10 s, not every tick, so a dead bus
 		 * does not spend each tick on a reopen + probe. */
@@ -501,7 +656,10 @@ static void tick(struct sampler *s)
 	if (s->verbose) {  /* bring-up only; stdout errors don't matter here */
 		printf("t=%lld.%03ld tick=%" PRIu64, (long long)now.tv_sec,
 		       now.tv_nsec / 1000000, s->ticks);
-		if (soil_rc == 0)
+		if (soil_rc == 0 && s->pico_path)  /* Pico ADC: 12 bits over 3.3 V */
+			printf(" soil_raw=%d soil_v=%.3f seq=%" PRIu32, raw, raw * 3.3 / PICO_SOIL_MAX,
+			       s->prx.last.seq);
+		else if (soil_rc == 0)
 			printf(" soil_raw=%d soil_mv=%.1f", raw, ads1115_to_uv(raw) / 1000.0);
 		else
 			printf(" soil=missing");
@@ -570,14 +728,20 @@ static void on_button(struct sampler *s)
 static void *reader(void *arg)
 {
 	struct sampler *s = arg;
-	struct pollfd pfd[2];
+	struct pollfd pfd[3];
 
 	while (!atomic_load(&s->stop)) {
-		nfds_t n = 1;
+		nfds_t n = 1, bi = 0, pi = 0;  /* 0 = not polled (slot 0 is the timer) */
 
 		pfd[0] = (struct pollfd){ .fd = s->tfd, .events = POLLIN };
-		if (s->btn >= 0)
+		if (s->btn >= 0) {
+			bi = n;
 			pfd[n++] = (struct pollfd){ .fd = s->btn, .events = POLLIN };
+		}
+		if (s->pico >= 0) {  /* -U only; tick() may close or reopen it */
+			pi = n;
+			pfd[n++] = (struct pollfd){ .fd = s->pico, .events = POLLIN };
+		}
 		/* The 1000 ms timeout is just a safety net so we re-check stop at
 		 * least once a second; normally the timerfd wakes us first. */
 		if (poll(pfd, n, 1000) < 0) {
@@ -587,8 +751,10 @@ static void *reader(void *arg)
 		}
 		/* Button before timer: a press that lands in the same wakeup as a tick
 		 * gets queued before the tick, so its timestamp order is kept. */
-		if (n > 1 && pfd[1].revents)
+		if (bi && pfd[bi].revents)
 			on_button(s);
+		if (pi && pfd[pi].revents)
+			on_pico(s, pfd[pi].revents);
 		if ((pfd[0].revents & POLLIN) && on_timer(s) < 0) {
 			die_async(s);
 			break;
@@ -947,7 +1113,7 @@ int main(int argc, char **argv)
 	struct sampler s = { .i2c_dev = I2C_DEFAULT_DEV, .gpiochip = DEFAULT_GPIOCHIP,
 			     .db_path = DEFAULT_DB, .ring_name = RING_SHM_NAME,
 			     .lock = PTHREAD_MUTEX_INITIALIZER, .synth_cycle = SYNTH_CYCLE_DEFAULT,
-			     .i2c = -1, .tfd = -1, .btn = -1 };
+			     .i2c = -1, .tfd = -1, .btn = -1, .pico = -1 };
 	struct itimerspec its = { .it_interval = { 1, 0 } };
 	enum ring_open_how how;
 	pthread_condattr_t ca;
@@ -958,7 +1124,7 @@ int main(int argc, char **argv)
 	int opt, sig, rc, ret = 1, cond_ok = 0, t2_started = 0, t3_started = 0, hb;
 
 	/* --- 1. Flags. Bad input -> exit 1 before touching anything. --- */
-	while ((opt = getopt(argc, argv, "I:G:c:r:SP:vR:x:")) != -1) {
+	while ((opt = getopt(argc, argv, "I:G:c:r:SP:vR:x:U:")) != -1) {
 		switch (opt) {
 		case 'I':
 			s.i2c_dev = optarg;
@@ -1001,17 +1167,24 @@ int main(int argc, char **argv)
 			}
 			s.speed = (unsigned)ul;
 			break;
+		case 'U':
+			s.pico_path = optarg;
+			break;
 		case 'v':
 			s.verbose = 1;
 			break;
 		default:
-			fprintf(stderr, "usage: %s [-I i2c_dev] [-G gpiochip] [-c plants.db] [-r ring]"
+			fprintf(stderr, "usage: %s [-I i2c_dev | -U tty] [-G gpiochip] [-c plants.db] [-r ring]"
 				" [-S [-P secs]] [-R replay.csv [-x speed]] [-v]\n", argv[0]);
 			return 1;
 		}
 	}
 	if (s.replay_path && s.synth) {
 		fprintf(stderr, "-R and -S can't be used together\n");
+		return 1;
+	}
+	if (s.pico_path && (s.synth || s.replay_path)) {
+		fprintf(stderr, "-U can't be used with -S or -R\n");
 		return 1;
 	}
 	if (s.speed && !s.replay_path) {
@@ -1093,12 +1266,16 @@ int main(int argc, char **argv)
 		synth_init(&s.syn, SYNTH_SEED, s.synth_cycle, s.soil_cal.raw_dry, s.soil_cal.raw_wet);
 		logmsg("SYNTH: readings are generated, not measured (cycle=%us)", s.synth_cycle);
 	} else if (!s.replay_path) {  /* a replay touches no hardware */
-		if ((rc = i2c_open(s.i2c_dev)) < 0) {
-			logmsg("open %s: %s", s.i2c_dev, strerror(-rc));
-			goto out;
+		if (s.pico_path) {
+			pico_reopen(&s);  /* a missing Pico is logged and retried, not fatal */
+		} else {
+			if ((rc = i2c_open(s.i2c_dev)) < 0) {
+				logmsg("open %s: %s", s.i2c_dev, strerror(-rc));
+				goto out;
+			}
+			s.i2c = rc;
+			bme_probe(&s);  /* a missing BME280 is logged and re-probed, not fatal */
 		}
-		s.i2c = rc;
-		bme_probe(&s);  /* a missing BME280 is logged and re-probed, not fatal */
 		if ((rc = button_open(s.gpiochip, BUTTON_GPIO_LINE)) < 0)
 			logmsg("BUTTON_UNAVAILABLE chip=%s err=%s", s.gpiochip, strerror(-rc));
 		else
@@ -1141,9 +1318,10 @@ int main(int argc, char **argv)
 	} else {
 		t3_started = 1;
 	}
-	logmsg("started i2c=%s gpiochip=%s button=%s",
-	       s.synth ? "synth" : s.replay_path ? "replay" : s.i2c_dev,
-	       s.synth || s.replay_path ? "none" : s.gpiochip, s.btn >= 0 ? "ok" : "unavailable");
+	logmsg("started i2c=%s gpiochip=%s button=%s%s%s",
+	       s.synth ? "synth" : s.replay_path ? "replay" : s.pico_path ? "none" : s.i2c_dev,
+	       s.synth || s.replay_path ? "none" : s.gpiochip, s.btn >= 0 ? "ok" : "unavailable",
+	       s.pico_path ? " pico=" : "", s.pico_path ? s.pico_path : "");
 	/* --- 7. Main thread waits for signals. SIGHUP = reload calibration
 	 *        and keep going; anything else = shut down. sigwait() lets us
 	 *        handle signals as ordinary code, not in an async handler. --- */
@@ -1181,6 +1359,7 @@ out:
 	if (s.i2c >= 0 && (rc = i2c_close(s.i2c)) < 0)
 		logmsg("close %s: %s", s.i2c_dev, strerror(-rc));
 	close_fd(&s.btn, "gpio line");
+	close_fd(&s.pico, "pico tty");
 	close_fd(&s.tfd, "timerfd");
 	if (replay_close(&s.rp) != 0)  /* no-op unless -R opened it */
 		logmsg("close %s: %s", s.replay_path, strerror(errno));

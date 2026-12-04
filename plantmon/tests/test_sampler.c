@@ -13,10 +13,14 @@
  * a fake supervisor (a SEQPACKET pair via PLANTMON_HB_FD, like test_store_hb):
  * beats arrive in order from the sampler's pid, supervisor gone and SIGTERM both
  * give exit 0 with the sampler's end really closed, and a bad fd exits 1.
+ * -U (Pico over USB serial, added 2026-12-04): a pseudo-terminal plays the Pico.
+ * Good PM1 lines must reach the ring as valid, unlabeled records on the 12-bit
+ * calibration; a seq jump, a line without the BME280, a bad line, silence, a Pico
+ * reboot and an unplug each give their one log line; a missing tty is not fatal.
  * Builds its own plants.db (schema + seed + one plant on channel 0) and uses a
  * private shm ring, both removed at the end.
  */
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700   /* POSIX 2008 + posix_openpt/grantpt/unlockpt/ptsname */
 
 #include <fcntl.h>
 #include <poll.h>
@@ -39,13 +43,13 @@
 
 static const char *sampler_bin;
 static char schema[1100], seed[1100];
-static char db_ok[1100], db_uncal[1100], ring_name[64];
+static char db_ok[1100], db_uncal[1100], db_pico[1100], ring_name[64];
 static char out[8192];   /* everything the child wrote to stderr */
 static size_t out_len;
 
 /* A plants.db like install.sh makes, plus plant "Testpot" on channel 0, calibrated
- * (dry 20000, wet 10000) or not. 0 on success. */
-static int make_db(char *path, size_t len, int calibrated)
+ * (raw_dry/raw_wet, e.g. 20000/10000 on the ADS1115 scale) or not (both 0). */
+static int make_db(char *path, size_t len, int32_t raw_dry, int32_t raw_wet)
 {
 	const char *tmp = getenv("TMPDIR");
 	sqlite3 *db;
@@ -62,7 +66,7 @@ static int make_db(char *path, size_t len, int calibrated)
 	if (!ok || !(db = plantdb_open(path, 0)))
 		return -1;
 	ok = plantdb_add_plant(db, "Testpot", "succulent", "lab", 0, NULL) == 0 &&
-	     (!calibrated || plantdb_set_calibration(db, 0, 20000, 10000) == 0);
+	     (raw_dry == raw_wet || plantdb_set_calibration(db, 0, raw_dry, raw_wet) == 0);
 	plantdb_close(db);
 	return ok ? 0 : -1;
 }
@@ -219,6 +223,7 @@ static int test_startup_fail(void)
 	char *uncal[] = { "plant-sampler", "-I", "/dev/null", "-c", db_uncal, NULL };
 	char *synth_uncal[] = { "plant-sampler", "-S", "-v", "-c", db_uncal, NULL };
 	char *bad_p[] = { "plant-sampler", "-S", "-P", "1", NULL };
+	char *pico_synth[] = { "plant-sampler", "-U", "/dev/null", "-S", "-c", db_ok, NULL };
 
 	expect_exit(no_bus, 1, "open /nonexistent");
 	expect_exit(bad_flag, 1, "usage:");
@@ -226,6 +231,7 @@ static int test_startup_fail(void)
 	expect_exit(uncal, 1, "CALIBRATION_MISSING plant=Testpot channel=0 (not calibrated)");
 	expect_exit(synth_uncal, 1, "no usable calibration");  /* -S needs the span, even with -v */
 	expect_exit(bad_p, 1, "-P: want 2..604800 seconds");
+	expect_exit(pico_synth, 1, "-U can't be used with -S or -R");
 	return 0;
 }
 
@@ -457,6 +463,159 @@ static int test_synth_run(void)
 	return 0;
 }
 
+/* ---- -U: a pseudo-terminal stands in for the Pico on /dev/ttyACM0 ---- */
+
+#define PICO_DRY 3300   /* 12-bit Pico ADC: higher = drier (capacitive probe) */
+#define PICO_WET 1300
+
+/* How many times needle appears in out. */
+static int count_of(const char *needle)
+{
+	int c = 0;
+
+	for (const char *p = out; (p = strstr(p, needle)) != NULL; p++)
+		c++;
+	return c;
+}
+
+/* Writes one line as the Pico would (SDK "\r\n"), then waits gap_ms. */
+static int pico_say(int master, const char *line, int gap_ms)
+{
+	char buf[128];
+	struct timespec ts = { gap_ms / 1000, (gap_ms % 1000) * 1000000L };
+	int n = snprintf(buf, sizeof(buf), "%s\r\n", line);
+
+	if (n < 0 || (size_t)n >= sizeof(buf) || write(master, buf, (size_t)n) != n)
+		return -1;
+	nanosleep(&ts, NULL);
+	return 0;
+}
+
+/* seq first..last at 4 lines/s, so every 1 s tick sees a new line. A tick takes
+ * only the newest line (seq + 4 per tick), so soil is 2995 + seq % 7, which still
+ * changes from tick to tick; a window of equal reads would be a flat probe.
+ * bme 0 sends "t=- rh=-". */
+static int pico_lines(int master, uint32_t first, uint32_t last, int bme)
+{
+	char line[96];
+
+	for (uint32_t q = first; q <= last; q++) {
+		snprintf(line, sizeof(line), "PM1 seq=%u soil=%d %s", (unsigned)q, 2995 + (int)(q % 7),
+			 bme ? "t=2241 rh=4105" : "t=- rh=-");
+		REQUIRE(pico_say(master, line, 250) == 0);
+	}
+	return 0;
+}
+
+/* No Pico at start: logged, the sampler keeps running (and keeps retrying). */
+static int test_pico_missing(void)
+{
+	char *argv[] = { "plant-sampler", "-U", "/nonexistent/ttyACM9", "-G", "/nonexistent",
+			 "-c", db_pico, "-r", ring_name, NULL };
+	int fd;
+	pid_t pid;
+
+	REQUIRE((pid = spawn(argv, &fd)) > 0);
+	CHECK(wait_for(fd, "PICO_LOST reason=open err=No such file or directory") != NULL);
+	CHECK(wait_for(fd, "started i2c=none gpiochip=/nonexistent button=unavailable"
+		       " pico=/nonexistent/ttyACM9") != NULL);
+	CHECK(waitpid(pid, NULL, WNOHANG) == 0);
+	CHECK(kill(pid, SIGTERM) == 0);
+	CHECK(wait_exit(pid) == 0);
+	CHECK(strstr(out, "I2C") == NULL);  /* -U never touches the I2C bus */
+	check_eof(fd);
+	return 0;
+}
+
+static int test_pico_run(void)
+{
+	char slave[64], *argv[] = { "plant-sampler", "-U", slave, "-G", "/nonexistent",
+				    "-c", db_pico, "-r", ring_name, NULL };
+	struct plog_rec recs[RING_CAPACITY];
+	struct pm_ring *r;
+	const char *name;
+	int master, fd, good = 0;
+	size_t n;
+	pid_t pid;
+
+	master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+	REQUIRE(master >= 0);
+	REQUIRE(grantpt(master) == 0 && unlockpt(master) == 0);
+	REQUIRE((name = ptsname(master)) != NULL && strlen(name) < sizeof(slave));
+	strcpy(slave, name);
+	shm_unlink(ring_name);
+	if ((pid = spawn(argv, &fd)) <= 0) {
+		close(master);
+		REQUIRE(pid > 0);
+	}
+	CHECK(wait_for(fd, "CALIBRATION plant=Testpot species=succulent channel=0 raw_dry=3300 raw_wet=1300") != NULL);
+	CHECK(wait_for(fd, "PICO_OPEN /dev/pts/") != NULL);
+	CHECK(wait_for(fd, "pico=/dev/pts/") != NULL);
+
+	/* The startup banner is skipped, then 12 s of good lines: >= 1 full window. */
+	CHECK(pico_say(master, "=== Pico 2 W sensor test ===", 0) == 0);
+	CHECK(pico_say(master, "# FOUND chip at 0x76 ID=0x60 (BME280 OK)", 0) == 0);
+	CHECK(pico_lines(master, 1, 48, 1) == 0);
+
+	/* seq 49..53 never arrive. */
+	CHECK(pico_lines(master, 54, 54, 1) == 0);
+	CHECK(wait_for(fd, "PICO_GAP lost=5") != NULL);
+
+	/* BME280 gone on the Pico, alone for 1.5 s so a tick takes it; then back. */
+	CHECK(pico_say(master, "PM1 seq=55 soil=3000 t=- rh=-", 1500) == 0);
+	CHECK(wait_for(fd, "SENSOR_FAULT bme280 reason=pico_missing") != NULL);
+	CHECK(pico_lines(master, 56, 59, 1) == 0);
+	CHECK(wait_for(fd, "SENSOR_RECOVERED bme280") != NULL);
+
+	/* A broken PM1 line is counted, not used. */
+	CHECK(pico_say(master, "PM1 seq=60 soil=40.5 t=1 rh=1", 0) == 0);
+	CHECK(wait_for(fd, "PICO_BAD_LINES total=1") != NULL);
+
+	/* Silence > PICO_STALE_S, then lines again. */
+	CHECK(wait_for(fd, "PICO_LOST reason=silent") != NULL);
+	CHECK(pico_lines(master, 61, 64, 1) == 0);
+	CHECK(wait_for(fd, "PICO_RECOVERED") != NULL);
+
+	/* The Pico reboots: seq starts over. */
+	CHECK(pico_lines(master, 1, 2, 1) == 0);
+	CHECK(wait_for(fd, "PICO_RESTART seq=1 was=64") != NULL);
+
+	/* Unplugged: the tty hangs up. Logged once; the sampler keeps running. */
+	close(master);
+	CHECK(wait_for(fd, "PICO_LOST reason=e") != NULL);  /* err (EIO on Linux) or eof */
+	CHECK(waitpid(pid, NULL, WNOHANG) == 0);
+	CHECK(kill(pid, SIGTERM) == 0);
+	CHECK(wait_exit(pid) == 0);
+	CHECK(wait_for(fd, "exit 0") != NULL);
+	CHECK(strstr(out, "[SYNTH]") == NULL && strstr(out, "[REPLAY]") == NULL);  /* measured data */
+	/* Each event logged exactly once: no false gaps from the 4 lines/s stream, the
+	 * unplug not repeated by the reopen tries. The second gap is the bad line 60: it
+	 * never arrived as a reading, so seq 61 shows it missing. */
+	CHECK(count_of("PICO_GAP") == 2 && strstr(out, "PICO_GAP lost=1") != NULL);
+	CHECK(count_of("PICO_RESTART") == 1 && count_of("SENSOR_FAULT soil") == 0);
+	CHECK(count_of("PICO_LOST") == 2 && count_of("PICO_RECOVERED") == 1);
+	CHECK(count_of("PICO_BAD_LINES") == 1 && count_of("PICO_OPEN") == 1);
+	check_eof(fd);
+
+	/* The good windows reached the ring: valid, unlabeled, on the 12-bit calibration.
+	 * soil 2995..3001 raw = (raw - 3300) / (1300 - 3300) = 14.95..15.25 % (0.01 %). */
+	REQUIRE((r = attach_ring()) != NULL);
+	n = ring_pop_batch(r, recs, RING_CAPACITY);
+	for (size_t i = 0; i < n; i++) {
+		if (recs[i].flags != 0 || (recs[i].agg.flags & PS_F_SOIL_INVALID))
+			continue;
+		CHECK(!(recs[i].agg.flags & (PS_F_SYNTH | PS_F_REPLAY)));
+		CHECK(recs[i].agg.soil >= 1495 && recs[i].agg.soil <= 1525);
+		if (!(recs[i].agg.flags & PS_F_BME_INVALID))
+			CHECK(recs[i].agg.temp == 2241 && recs[i].agg.rh == 4105);
+		good++;
+	}
+	CHECK(good >= 1);
+	CHECK(atomic_load(&r->overruns) == 0);
+	munmap(r, sizeof(*r));
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *dir = argc > 2 ? argv[2] : "data";
@@ -470,7 +629,8 @@ int main(int argc, char **argv)
 	snprintf(schema, sizeof(schema), "%.1000s/schema.sql", dir);
 	snprintf(seed, sizeof(seed), "%.1000s/species_seed.sql", dir);
 	snprintf(ring_name, sizeof(ring_name), "/plantmon-ring-t1-%ld", (long)getpid());
-	if (make_db(db_ok, sizeof(db_ok), 1) != 0 || make_db(db_uncal, sizeof(db_uncal), 0) != 0) {
+	if (make_db(db_ok, sizeof(db_ok), 20000, 10000) != 0 || make_db(db_uncal, sizeof(db_uncal), 0, 0) != 0 ||
+	    make_db(db_pico, sizeof(db_pico), PICO_DRY, PICO_WET) != 0) {
 		fprintf(stderr, "test_sampler: could not build test plants.db\n");
 		return 1;
 	}
@@ -483,8 +643,11 @@ int main(int argc, char **argv)
 	test_hb_supervisor_gone();
 	test_hb_sigterm();
 	test_synth_run();
+	test_pico_missing();
+	test_pico_run();
 	rm_db(db_ok);
 	rm_db(db_uncal);
+	rm_db(db_pico);
 	CHECK(shm_unlink(ring_name) == 0);  /* the sampler created it; the supervisor's job in production */
 	CHECK_DONE("test_sampler");
 }
