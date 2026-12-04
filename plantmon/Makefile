@@ -21,7 +21,8 @@ PLOG_OBJS := $(BUILD)/store/plog.o $(BUILD)/include/crc32.o
 DB_OBJS   := $(BUILD)/store/plantdb.o
 HB_OBJS   := $(BUILD)/include/heartbeat.o
 SAMPLER_OBJS := $(BUILD)/sampler/i2c.o $(BUILD)/sampler/ads1115.o $(BUILD)/sampler/bme280.o $(BUILD)/sampler/button.o \
-                $(BUILD)/sampler/agg.o $(BUILD)/sampler/ring_prod.o $(BUILD)/sampler/synth.o $(BUILD)/sampler/replay.o
+                $(BUILD)/sampler/agg.o $(BUILD)/sampler/ring_prod.o $(BUILD)/sampler/synth.o $(BUILD)/sampler/replay.o \
+                $(BUILD)/sampler/pico.o
 TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_plantdb $(BUILD)/bin/crashsim $(BUILD)/bin/test_heartbeat \
              $(BUILD)/bin/test_store_hb $(BUILD)/bin/test_store_mq $(BUILD)/bin/test_store_clock $(BUILD)/bin/test_store_boot \
              $(BUILD)/bin/plant-store-fault $(BUILD)/bin/test_store_fault $(BUILD)/bin/test_store_stop \
@@ -30,7 +31,8 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/test_pipeline $(BUILD)/bin/test_replay $(BUILD)/bin/fake_child $(BUILD)/bin/test_supervisor \
              $(BUILD)/bin/fake_analyzer $(BUILD)/bin/test_plantctl $(BUILD)/bin/test_led_pattern \
              $(BUILD)/bin/test_ui $(BUILD)/bin/test_http $(BUILD)/bin/plog_count $(BUILD)/bin/test_logline \
-             $(BUILD)/bin/test_window $(BUILD)/bin/test_model $(BUILD)/bin/test_analyzer
+             $(BUILD)/bin/test_window $(BUILD)/bin/test_model $(BUILD)/bin/test_analyzer \
+             $(BUILD)/bin/test_pico
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean
@@ -119,6 +121,11 @@ $(BUILD)/bin/test_replay: $(BUILD)/tests/test_replay.o $(BUILD)/sampler/replay.o
 $(BUILD)/bin/test_synth: $(BUILD)/tests/test_synth.o $(BUILD)/sampler/synth.o $(BUILD)/sampler/agg.o $(DB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(SQLITE) $(LDLIBS) -o $@
+
+# Pico serial protocol: parser + a pty standing in for /dev/ttyACM0.
+$(BUILD)/bin/test_pico: $(BUILD)/tests/test_pico.o $(BUILD)/sampler/pico.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 $(BUILD)/bin/test_ring_prod: $(BUILD)/tests/test_ring_prod.o $(BUILD)/sampler/ring_prod.o
 	@mkdir -p $(dir $@)
@@ -231,6 +238,7 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_analyzer $(BUILD)/bin/plant-analyzer data
 	$(BUILD)/bin/test_ring_prod
 	$(BUILD)/bin/test_synth
+	$(BUILD)/bin/test_pico
 	$(BUILD)/bin/test_pipeline $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler data $(BUILD)/bin/plant-supervisor
 	$(BUILD)/bin/test_supervisor $(BUILD)/bin/plant-supervisor $(BUILD)/bin/fake_child
 	$(BUILD)/bin/test_plantctl $(BUILD)/bin/plantctl $(BUILD)/bin/fake_analyzer
@@ -266,6 +274,7 @@ memcheck: all $(TESTS)
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
 		$(BUILD)/bin/test_sampler $(BUILD)/bin/plant-sampler data
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_agg
+	valgrind -q --error-exitcode=1 --leak-check=full --track-fds=yes $(BUILD)/bin/test_pico
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_window
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_model
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
