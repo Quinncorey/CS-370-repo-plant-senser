@@ -18,11 +18,14 @@ Line format (the contract is `sampler/pico.h`), integers only:
 WiFi is never started: CMakeLists.txt doesn't link `pico_cyw43_arch`.
 
 ## 1. Build and flash (on the Pi 5, which has the Pico SDK)
-`pico_sdk_import.cmake` comes with the SDK. Copy it from the bring-up project
-once, then commit it so the next build doesn't need ~/pico/sensor_test:
+`pico_sdk_import.cmake` (an unmodified copy from the SDK, committed here) finds
+the SDK through `PICO_SDK_PATH`; without it cmake stops with "SDK location was
+not specified". If your shell already has it, `echo $PICO_SDK_PATH` shows where.
+Otherwise point it at the folder holding `pico_sdk_init.cmake` (often
+`~/pico/pico-sdk`):
 
+    export PICO_SDK_PATH=~/pico/pico-sdk   # where the SDK is on your Pi; add to ~/.bashrc
     cd plantmon/pico
-    cp ~/pico/sensor_test/pico_sdk_import.cmake .
     mkdir -p build && cd build
     cmake .. && make -j4                 # makes plant-pico.uf2
 
