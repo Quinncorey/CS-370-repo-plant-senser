@@ -378,7 +378,7 @@ then nothing is flagged and junk counts as valid soil. If the rehearsal shows no
 |---|---|---|
 | plantmon/store/ | plant-store, the crash-safe log (mechanism D); plants.db access | Quinn |
 | plantmon/sampler/ | plant-sampler: I2C or the Pico (`-U`), button, 10 s aggregates, `-S` synthesized, `-R` replay | Quinn |
-| plantmon/pico/ | plant-pico: Pico 2 W firmware (sensors -> one USB serial line a second), build/flash README | Larry (not yet in CLAUDE.md) |
+| plantmon/pico/ | plant-pico: Pico 2 W firmware (sensors -> one USB serial line a second), build/flash README | Larry |
 | plantmon/supervisor/, plantmon/systemd/ | plant-supervisor + watchdog (mechanism E), the unit | Quinn |
 | plantmon/ui/ | plant-ui (dashboard, LED), plantctl, web page | Quinn |
 | plantmon/analyzer/ | plant-analyzer: the forecast (drying model, states, status push) | Larry |

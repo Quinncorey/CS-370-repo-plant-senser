@@ -93,7 +93,6 @@ Larry (needs doing by Larry; Quinn can't on the board):
 [ ] 1 h rehearsal: VERDICT PASS, windows with < 10 reads well under 1 %, no
     SENSOR_FAULT soil reason=flat. Try the probe unplug: if no SENSOR_FAULT soil
     within 20 s (floating ADC pin), inject a Pico USB unplug in the soak instead.
-[ ] Claim plantmon/pico/ in CLAUDE.md (needs the explicit-permission edit).
 [ ] ON-PI CHECKLIST (below), hardware bring-up evidence into the repo.
 [ ] Start the 48 h soak (`sudo make soak`; `soak/soak.sh note` before the fault);
     send the soak-*.tar.gz.
