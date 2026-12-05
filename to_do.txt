@@ -50,7 +50,8 @@ Group files:
     [ ] Evaluation limitations (section exists; update after the soak).
 [ ] Proof of the 48 h soak: raw timestamped logs covering 48 h (or a timelapse).
     Run on the Pi, real sensors, one injected fault. Leave margin to run it twice:
-    start no later than ~5 days before the due date.
+    start no later than ~5 days before the due date. Recorder built 2026-12-04
+    (`make soak`, soak/soak.sh, README step 8); the tarball it writes is the proof.
 
 Per-partner files (Quinn AND Larry, each):
 [ ] PROMPTLOG.md, 6-10 annotated episodes, including:
@@ -74,7 +75,8 @@ Per-partner files (Quinn AND Larry, each):
 
 Larry (needs doing by Larry; Quinn can't on the board):
 [ ] ON-PI CHECKLIST (below), hardware bring-up evidence into the repo.
-[ ] Start the 48 h soak; send raw logs.
+[ ] Start the 48 h soak (`sudo make soak`; `soak/soak.sh note` before the fault);
+    send the soak-*.tar.gz.
 
 Quinn, doable now off-Pi:
 [ ] EVALUATION.md: mechanism comparisons.
@@ -103,7 +105,7 @@ Build, config, deploy  [L drafts, Q reviews]
 [ ] Makefile: add sampler, analyzer, supervisor, plant-ui, plantctl to `all` and to
     test/asan/memcheck; add `install`, `deploy PI=pi@<host>`, and `soakcheck` (1 h).
     Left: install (must copy ui/web to /usr/local/share/plantmon/web,
-    plant-ui's default -w), deploy, soakcheck.
+    plant-ui's default -w), deploy. (soak + soakcheck added 2026-12-04.)
 [ ] scripts/install.sh: binaries, systemd unit, tmpfiles, sysctl (mqueue). Add the
     module + overlay + udev rule only if the kernel module stays.
 [ ] config/plantmon.conf: I2C 0x48 / 0x76, GPIO27 / GPIO22, thresholds, paths, relay
@@ -116,8 +118,9 @@ Integration:
     analyzer (1 h runs with fake_analyzer passed 2026-11-07 / 11-19; see EVALUATION.md;
     the real analyzer has only had short runs: 26 h replay at ~650x, 2026-12-02).
     Known: lines from different daemons can interleave on the shared stderr.
-[ ] make soakcheck (1 h). Template: the 2026-11-19 hand run; written with the Makefile
-    target (plumbing, Larry).
+[ ] make soakcheck (1 h) on the Pi. Target exists (2026-12-04, dry-run off-Pi only).
+    Supervisor -c splits on spaces: a checkout under a path with a space (e.g.
+    "term project") breaks hand runs; the installed /usr/local/bin paths are fine.
 
 
 M5 (Week 15): FINAL SUBMISSION  (the TPD3 checklist at the top has the rest)

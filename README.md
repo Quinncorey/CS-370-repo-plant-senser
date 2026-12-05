@@ -19,8 +19,9 @@ Why it exists: PROBLEM.md. How it works: DESIGN.md. Results: EVALUATION.md.
   labels everything FAKE.
 - **Nothing has run on a Raspberry Pi yet.** Steps marked
   **[Pi: not yet run]** are what should work; they haven't been checked.
-- Not built yet: `make install`, `make deploy`, `make soakcheck`. Install by
-  hand (step 6).
+- Not built yet: `make install`, `make deploy`. Install by hand (step 6).
+- Soak recording: `make soakcheck` (1 h) and `make soak` (48 h) exist since
+  2026-12-04 (step 8); checked off-Pi only [SYNTH], never on the board.
 
 Marks: **[lab]** = checked on the CS lab machine on the date shown.
 **[Pi: not yet run]** = written from the design, never checked on the board.
@@ -196,6 +197,104 @@ A stop (`systemctl stop plantmon`) is clean and must not reset the board.
   dashboard; fast 5 Hz blink = a sensor or storage fault, or the analyzer has
   gone quiet; three quick blips every 30 s on top = synthesized or replayed data.
 - Button: press once after watering.
+
+## 8. 48 h soak  [lab dry run: 2026-12-04, SYNTH; Pi: not yet run]
+`soak/soak.sh` (installed as `plantmon-soak`) watches the installed `plantmon.service`
+and writes everything to one run directory, `/var/lib/plantmon/soak-<date>-<time>/`.
+It never starts or stops the daemons. It runs as its own unit,
+`plantmon-soak.service`: systemd restarts it if it dies, and after a reboot it resumes
+the same run. A shutdown only pauses the run; only `stop` or the end of the 48 h
+finishes it. Every hour it copies the run and the live plog to a backup place.
+`start` runs a preflight checklist first and refuses to start on NO-GO; while
+recording it raises alerts; at the end the verdict also checks the data itself.
+
+**Before the soak** (steps 1-7 done: sensors on the Pico, plants.db has your plant and
+its calibration, `plantmon.service` runs with `-U` and the analyzer, see
+note-for-quinn-service.txt):
+
+    sudo apt install sysstat rsync                 # pidstat; rsync for backups
+    sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+    cd plantmon && make && make test               # must be green
+    sudo scripts/install.sh                        # plantmon-soak, plog_count, plog_dump, the unit
+    sudo plantmon-soak preflight -b /mnt/soakusb   # every check below; must end "GO"
+
+Backup stick (FAT or ext4), mounted at the same place after every boot:
+
+    lsblk -f                                       # find it, e.g. sda1, and its UUID
+    sudo mkdir -p /mnt/soakusb
+    echo 'UUID=<uuid> /mnt/soakusb auto defaults,nofail 0 0' | sudo tee -a /etc/fstab
+    sudo systemctl daemon-reload && sudo mount /mnt/soakusb && df -h /mnt/soakusb
+
+The preflight checks: root, tools, `plantmon-soak.service`, a persistent journal,
+plantmon up for 5 min with no fault lines in the last 10 min, the sampler's `-U`
+device present, the analyzer running, a record in the last 30 s and the newest
+reading valid and real (not SYNTH), clock synced, sleep masked, the backup on
+another disk with room and in `/etc/fstab`, free space, under-voltage, throttling,
+CPU temperature. Each FAIL or WARN line prints its fix. `start -f` starts anyway.
+
+**Rehearsal, then the soak:**
+
+    sudo plantmon-soak start -d 1h -b /mnt/soakusb # 1 h rehearsal, same path as the real run
+    sudo plantmon-soak status                      # after the hour: must say "VERDICT PASS"
+    sudo plantmon-soak start -b /mnt/soakusb       # the 48 h run; returns right away
+    sudo plantmon-soak status                      # any time: elapsed, last health row, last backup
+    sudo plantmon-soak note "unplug soil probe"    # just before the injected fault
+    sudo plantmon-soak note "probe back in"        # just after
+    sudo plantmon-soak stop                        # only to end early
+
+**Alerts while it runs**, checked every minute: no new record for 60 s,
+`plantmon` not active, a failed backup (including a stick that isn't mounted), less
+than 500 MB free, CPU at 80 °C or more, throttling, new daemon fault lines
+(RESTART, SENSOR_FAULT, PICO_LOST, GIVE_UP, ...), new kernel storage errors,
+under-voltage, USB disconnects or overheating. Each one goes to `faults.log`
+(`### ALERT ...`, then `### ALERT-CLEARED ...`), to syslog, and to every logged-in
+terminal (`wall`). `plantmon-soak status` lists the active ones.
+
+**After** (the run ends by itself at the time `start` printed):
+
+    sudo plantmon-soak status                      # "finished" + the verdict
+    ls -l /var/lib/plantmon/soak-*.tar.gz /mnt/soakusb/
+    scp pi@<pi address>:/var/lib/plantmon/soak-*.tar.gz .   # from the laptop: third copy
+
+`make soakcheck` / `make soak` run the same thing from the build tree
+(`make soak SOAK_ARGS="-b /mnt/soakusb"`). After changing `soak/soak.sh`, rerun
+`scripts/install.sh`: the unit runs the installed copy.
+
+Every line the recorder writes ends in the time since the soak started, e.g.
+`... plant-store: CLOCK_SYNCED offset=... boot=3 (26h 3m)`; `health.csv` and
+`readings.csv` carry it as two last columns, `elapsed_s` and `since_start`. (For
+readings it comes from the record's own wall time; empty if the clock never synced.)
+
+What lands in the run directory, and which evaluation it serves:
+
+| File | Written | Contents | For |
+|---|---|---|---|
+| `journal.log` | live | every daemon line with wall time (journalctl `short-iso-precise`) | faults, restarts, CLOCK_SYNCED |
+| `journal-full.log` | at the end | the unit's journal for the whole window, across reboots | same, gap-free after a power pull |
+| `pidstat.log` | every 10 s | CPU % and RSS of each `plant-*` process | #9 |
+| `health.csv` | every 60 s | plog bytes, free disk, CPU temp, throttling, load, restarts | #8, Pi heat |
+| `faults.log` | by hand / alerts | `note` lines, ALERT lines, recorder pauses/resumes | #3, #5, #6 timing |
+| `alerts.active` | every 60 s | the alerts that are on right now | `status` |
+| `preflight.txt` | at the start | the GO/NO-GO checklist as it was | proof of setup |
+| `kernel.log` | live | kernel messages: under-voltage, SD errors, USB (Pico) disconnects, heat | hardware health |
+| `kernel-full.log` | at the end | the same for the whole window, across reboots | same |
+| `backup.log` | every hour | OK/FAIL per backup | the backup itself |
+| `plog/` | at the end | copy of the raw CRC-checked log | the raw data |
+| `readings.csv` | at the end | `plog_dump`: one row per record since the soak began, with wall time = `mono_s` + the boot's CLOCK_SYNCED offset; SYNTH/REPLAY flags kept | #2, the 48 h proof, forecast accuracy |
+| `plog_count.txt`, `plog_dump.txt`, `verdict.txt` | at the end | gap census and the PASS/FAIL/WARN checks | #2 |
+
+The verdict FAILs on: a seq jump or gap, a RESTART line, < 99 % of the expected
+readings, more than 1 % of readings with an invalid soil probe, an invalid BME280,
+fewer than 10 reads in the window, or temperature/humidity out of range
+(-10..60 °C, 0..100 %), any SYNTH/REPLAY reading, GIVE_UP / STORE_FAULT /
+LOG_CORRUPT_SEGMENT, or a kernel storage/memory error. It WARNs (no FAIL) on a value
+unchanged for 2 h (stuck sensor?), sensor fault lines, under-voltage, USB
+disconnects and overheating: expected around an injected fault, but read them.
+
+At the end the directory is packed into `<run dir>.tar.gz` and copied to the backup
+place: the raw logs to submit. The verdict fails on any RESTART line, so a soak with
+an injected fault that restarts a daemon reads FAIL there by design; `faults.log`
+says why. A sensor unplug doesn't restart anything.
 
 ## Repository map
 | Path | What it is | Claimed by |
