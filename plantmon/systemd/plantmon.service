@@ -1,17 +1,21 @@
 # plantmon.service: starts plant-supervisor only; the supervisor forks the daemons,
 # watches their heartbeats and pets /dev/watchdog (mechanism E).
-# Installed by scripts/install.sh (to do); enable by hand: systemctl enable --now plantmon
+# Installed by scripts/install.sh; enable by hand: systemctl enable --now plantmon
 # Runs as root: /dev/watchdog is root-only (decided 2026-11-07).
 #
 # Children, in start order (each consumer is ready before its producer):
-#   plant-store    log in /var/lib/plantmon/log (its default)
-#   plant-sampler  real sensors, /var/lib/plantmon/plants.db (its default); no -S
-#   plant-ui       dashboard :8080 LAN-only + LED, web files in /usr/local/share/plantmon/web
-# plant-analyzer is left out until it exists: a child that can't exec is restarted
-# with backoff forever. Add it after plant-store, before plant-ui:
-#   "-c plant-analyzer /usr/local/bin/plant-analyzer"
-# gpiochip: both daemons default to /dev/gpiochip0; on the Pi 5 it may be gpiochip4
-# (gpioinfo). If so, add -G to the sampler and -g to plant-ui here.
+#   plant-store     log in /var/lib/plantmon/log (its default)
+#   plant-analyzer  follows the store's log + doorbell queue, pushes status on
+#                   /run/plantmon/analyzer.sock (all its defaults; added 2026-12-04)
+#   plant-sampler   sensors from the Pico 2 W over USB serial (-U, option B, decided
+#                   2026-12-02), /var/lib/plantmon/plants.db (its default); no -S
+#   plant-ui        dashboard :8080 LAN-only + LED, web files in /usr/local/share/plantmon/web
+# Pico device: /dev/ttyACM0 for now. A USB re-plug or another CDC device can renumber
+# it; once the Pi's `ls -l /dev/serial/by-id/` is known, use that path here (no
+# spaces: the supervisor's -c splits on them).
+# gpiochip: both daemons default to /dev/gpiochip0, which is right on our Pi 5
+# (54 lines, PROMPTLOG 2026-12-02). If it ever isn't, add -G to the sampler and -g
+# to plant-ui here.
 
 [Unit]
 Description=plant-senser monitor (plant-supervisor)
@@ -24,13 +28,14 @@ Requires=local-fs.target
 Type=simple
 ExecStart=/usr/local/bin/plant-supervisor \
     -c "plant-store /usr/local/bin/plant-store" \
-    -c "plant-sampler /usr/local/bin/plant-sampler" \
+    -c "plant-analyzer /usr/local/bin/plant-analyzer" \
+    -c "plant-sampler /usr/local/bin/plant-sampler -U /dev/ttyACM0" \
     -c "plant-ui /usr/local/bin/plant-ui"
 # Only the supervisor gets SIGTERM; it stops children in reverse order (ui, sampler,
-# then store, which drains the ring) and magic-closes the watchdog. Anything still
+# analyzer, then store, which drains the ring) and magic-closes the watchdog. Anything still
 # alive after TimeoutStopSec gets SIGKILL.
 KillMode=mixed
-# Supervisor stop grace is 5 s per child: 15 s now, 20 s with the analyzer.
+# Supervisor stop grace is 5 s per child: 4 children = 20 s, under the 30 s here.
 TimeoutStopSec=30
 # A crashed supervisor never sends the magic close, so the 15 s hardware timer keeps
 # counting. Restarting after 2 s reopens and pets it in time; if restarts keep
