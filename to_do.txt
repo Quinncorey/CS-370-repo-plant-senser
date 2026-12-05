@@ -81,8 +81,8 @@ Larry (needs doing by Larry; Quinn can't on the board):
 Quinn, doable now off-Pi:
 [ ] EVALUATION.md: mechanism comparisons.
 [ ] Review one of Larry's episodes (analyzer or sensor bring-up) once it exists.
-[ ] Review + merge LarryAnalyzer, then uncomment the analyzer in systemd/plantmon.service
-    and drop the TODO(Larry) comment in replayer(). Answer (Larry, 2026-12-02): keep
+[ ] Drop the TODO(Larry) comment in replayer() (LarryAnalyzer is merged; the analyzer
+    and -U are in plantmon.service since 2026-12-04, Quinn's OK). Answer (Larry, 2026-12-02): keep
     recording time. The analyzer only compares mono_s between records (rates); data age
     and staleness use its own clock since the newest record arrived, never mono_s.
 
