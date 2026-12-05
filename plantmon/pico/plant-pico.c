@@ -20,8 +20,16 @@
  * ~15 ms each measurement takes. The Pi's 1 Hz tick is a separate clock; the Pi only
  * uses lines it hasn't used before, so the two don't need to line up.
  *
- * No WiFi: CMakeLists links pico_stdlib + hardware_i2c + hardware_adc only, never
- * pico_cyw43_arch, so the radio is never started (CLAUDE.md: no network calls).
+ * Hangs: every I2C transfer has a timeout (I2C_TIMEOUT_US), so a stuck bus or a
+ * BME280 holding SCL low costs one "t=- rh=-" line, not the whole loop. As a last
+ * resort the hardware watchdog (WDT_MS) reboots the Pico if a pass of the loop ever
+ * stops: the Pi only sees silence (PICO_LOST) and can't reset the Pico itself;
+ * reopening the tty doesn't. After a watchdog reboot the first line out is
+ * "# WATCHDOG reboot", and the Pi logs PICO_LOST then PICO_RECOVERED.
+ *
+ * No WiFi: CMakeLists links pico_stdlib + hardware_i2c + hardware_adc +
+ * hardware_watchdog only, never pico_cyw43_arch, so the radio is never started
+ * (CLAUDE.md: no network calls).
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -29,6 +37,7 @@
 
 #include "hardware/adc.h"
 #include "hardware/i2c.h"
+#include "hardware/watchdog.h"
 #include "pico/stdlib.h"
 
 #define I2C_PORT   i2c0
@@ -38,6 +47,8 @@
 #define SOIL_ADC   0       /* GP26 = ADC0 */
 #define SOIL_AVG   16      /* reads averaged per line */
 #define PERIOD_MS  1000
+#define I2C_TIMEOUT_US  20000  /* per transfer; the longest (26 B at 100 kHz) takes ~3 ms */
+#define WDT_MS     5000    /* > one loop pass (~1 s + 500 ms USB write timeout + I2C timeouts) */
 
 /* The Pi rejects a whole line with a value outside these (pico.h), which would
  * lose the soil reading too, so out-of-range air readings are sent as "-". */
@@ -53,16 +64,16 @@ static bool ok = false, has_hum = false;
 
 static int rd(uint8_t reg, uint8_t *buf, size_t n)
 {
-	if (i2c_write_blocking(I2C_PORT, addr, &reg, 1, true) != 1)
+	if (i2c_write_timeout_us(I2C_PORT, addr, &reg, 1, true, I2C_TIMEOUT_US) != 1)
 		return -1;
-	return i2c_read_blocking(I2C_PORT, addr, buf, n, false) == (int)n ? 0 : -1;
+	return i2c_read_timeout_us(I2C_PORT, addr, buf, n, false, I2C_TIMEOUT_US) == (int)n ? 0 : -1;
 }
 
 static int wr(uint8_t reg, uint8_t val)
 {
 	uint8_t b[2] = { reg, val };
 
-	return i2c_write_blocking(I2C_PORT, addr, b, 2, false) == 2 ? 0 : -1;
+	return i2c_write_timeout_us(I2C_PORT, addr, b, 2, false, I2C_TIMEOUT_US) == 2 ? 0 : -1;
 }
 
 /* Finds the chip at 0x76 or 0x77 and reads its trim constants. (Larry's code.) */
@@ -168,12 +179,19 @@ static uint16_t soil_read(void)
 int main(void)
 {
 	uint32_t seq = 0;
+	bool wdt_reboot = watchdog_caused_reboot();
 
+	/* pause_on_debug: a debugger halt doesn't reboot the board. */
+	watchdog_enable(WDT_MS, true);
 	stdio_init_all();
-	while (!stdio_usb_connected())  /* wait for the Pi to open /dev/ttyACM0 */
+	while (!stdio_usb_connected()) {  /* wait for the Pi to open /dev/ttyACM0 */
+		watchdog_update();  /* waiting for the Pi is not a hang */
 		sleep_ms(100);
+	}
 	sleep_ms(500);
 	printf("\n# plant-pico: PM1 lines at 1 Hz (seq soil t rh)\n");
+	if (wdt_reboot)
+		printf("# WATCHDOG reboot\n");
 
 	i2c_init(I2C_PORT, 100 * 1000);
 	gpio_set_function(SDA_PIN, GPIO_FUNC_I2C);
@@ -195,6 +213,7 @@ int main(void)
 		bool have_t = false, have_rh = false;
 		char tbuf[16] = "-", rhbuf[16] = "-";
 
+		watchdog_update();
 		if (!ok)
 			ok = bme_init();
 		if (ok) {

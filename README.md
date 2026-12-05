@@ -294,8 +294,8 @@ What lands in the run directory, and which evaluation it serves:
 The verdict FAILs on: a seq jump or gap, a RESTART line, < 99 % of the expected
 readings, more than 1 % of readings with an invalid soil probe, an invalid BME280,
 fewer than 10 reads in the window, or temperature/humidity out of range
-(-10..60 °C, 0..100 %), any SYNTH/REPLAY reading, GIVE_UP / STORE_FAULT /
-LOG_CORRUPT_SEGMENT, or a kernel storage/memory error. It WARNs (no FAIL) on a value
+(-10..60 °C, 0..100 %), any SYNTH/REPLAY reading, GIVE_UP / STORE_FAULT / STORAGE_FAULT /
+STORAGE_HOLD_FULL / LOG_CORRUPT_SEGMENT, or a kernel storage/memory error. It WARNs (no FAIL) on a value
 unchanged for 2 h (stuck sensor?), sensor fault lines, under-voltage, USB
 disconnects and overheating: expected around an injected fault, but read them.
 

@@ -66,6 +66,12 @@ then `PICO_RECOVERED` (the tty is reopened every 10 s, so unplug + replug recove
 `PICO_GAP lost=N`; `PICO_RESTART` (Pico rebooted); `PICO_BAD_LINES total=N`;
 `SENSOR_FAULT bme280 reason=pico_missing`.
 
+The Pico reboots itself through its hardware watchdog (5 s) if its loop ever stops,
+and every I2C transfer times out after 20 ms, so a stuck BME280 gives `t=- rh=-`
+lines instead of a frozen Pico. After a watchdog reboot the Pi logs `PICO_LOST`
+then `PICO_RECOVERED` (the USB port re-enumerates), and the Pico's first line is
+`# WATCHDOG reboot`.
+
 ## Known issues
 - **Temperature reads high.** The 2026-12-04 bring-up showed T=40 C at 17.8 % RH.
   The BME280 is most likely picking up heat from the Pi, the Pico or a lamp. Move
