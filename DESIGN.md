@@ -8,12 +8,13 @@ Diagram notes (2026-11-09): the image is from M2 and has no editable source, so 
 - Ring arrow: should also say 64 slots (≈ 10 min of buffer).
 - gpiolib box: "via libgpiod" is wrong. The sampler and plant-ui use the GPIO character device (v2 ioctls) directly, with no library.
 - plant-ui: missing the status LED on GPIO17 (output, driven by plant-ui), and "HTTP 0.2 Hz" should read HTTP + server-sent events (live push, 1/min + events).
+- Sensors (2026-12-04): the soil probe and BME280 are now wired to a Raspberry Pi Pico 2 W, not to the Pi's I2C bus, and the ADS1115 is not used. The diagram's sensor → i2c-dev box should read: probe (Pico ADC0) + BME280 (Pico I2C0) → Pico 2 W → USB serial, 1 line/s → cdc_acm (/dev/ttyACM0) → plant-sampler -U. See changelog row 13.
 
 • Mechanism mapping. For each chosen menu item: which component implements it, and a justification from the user’s requirements (“the vibration analysis is meaningless above 2 ms of sampling jitter, hence SCHED_FIFO”). 
 Crash-consistent log, implemented by plant-store: records are appended with CRC32 and sequence numbers and fsynced once per minute to microSD. The analyzer needs an unbroken 24h moisture history to compute its watering trend, so a power cut may cost at most one minute of data and must never leave a corrupt log, hence checksummed appends with periodic fsync. Each 32 B record holds one 10 s aggregate of soil moisture, temperature and humidity (~276 KB/day). Barometric pressure is not logged: the record has no room for it and the watering model doesn't use it.
 Supervision, implemented by plant-supervisor and the hardware watchdog: each process heartbeats at 1Hz and is restarted after 5s of silence, and the supervisor pets the hardware watchdog (/dev/watchdog; Pi 5 driver name to be confirmed from dmesg) with a 15s timeout. The monitor runs unattended, so no single hung process, including the supervisor, may silently stop logging, hence software restart backed by a hardware reset.
-These are the only two menu items we claim. There is no custom kernel module: the sampler reads the ADS1115 and BME280 itself through the stock i2c-dev driver (ioctl I2C_RDWR on /dev/i2c-1) and reads the button through the GPIO character device. The ADS1115 ALERT/RDY pin is not wired, so there is no sensor interrupt. Menu items A (char driver), B (threaded IRQ) and F (shared-memory ring) are not claimed; the ring below is plumbing, not a graded mechanism.
-Data path: plant-sampler -> shared-memory ring (32 B 10 s aggregates, 0.1 Hz, 64 slots ≈ 10 min of buffer) -> plant-store -> message queue (8 B summary after each append) -> plant-analyzer -> Unix socket (push, 1/min + events) -> plant-ui (HTTP dashboard on :8080, LAN only, plus a status LED on GPIO17) and plantctl. The dashboard updates live over server-sent events and refuses non-LAN peers. For testing without the sensors, the sampler's input can be swapped: -S synthesizes a drying curve and -R replays a recording (a CSV of 10 s aggregates). Everything downstream is the same code, and every record and log line says which it is (SYNTH or REPLAY).
+These are the only two menu items we claim. There is no custom kernel module: the sampler reads the button through the GPIO character device, and the sensors through a stock driver. In the build we run (since 2026-12-02) the probe and BME280 are wired to a Pico 2 W, which sends one text line a second over USB serial (stock cdc_acm driver, /dev/ttyACM0) and plant-sampler -U reads it; the sampler's original path, reading an ADS1115 and the BME280 through the stock i2c-dev driver (ioctl I2C_RDWR on /dev/i2c-1), is kept and tested but not wired. Neither path has a sensor interrupt (the ADS1115 ALERT/RDY pin is not wired; the Pico's lines are polled). Menu items A (char driver), B (threaded IRQ) and F (shared-memory ring) are not claimed; the ring below is plumbing, not a graded mechanism.
+Data path: (Pico 2 W -> USB serial, 1 line/s ->) plant-sampler -> shared-memory ring (32 B 10 s aggregates, 0.1 Hz, 64 slots ≈ 10 min of buffer) -> plant-store -> message queue (8 B summary after each append) -> plant-analyzer -> Unix socket (push, 1/min + events) -> plant-ui (HTTP dashboard on :8080, LAN only, plus a status LED on GPIO17) and plantctl. The dashboard updates live over server-sent events and refuses non-LAN peers. For testing without the sensors, the sampler's input can be swapped: -S synthesizes a drying curve and -R replays a recording (a CSV of 10 s aggregates). Everything downstream is the same code, and every record and log line says which it is (SYNTH or REPLAY).
 The LED shows the analyzer state, so it is never dark when things are fine: OK is a 50 ms blip every 10 s, NOT_READY a blip every 2 s, WATER_SOON 1 s on / 1 s off, WATER_NOW solid, OVERWATERED and ENV_WARNING a double blip every 3 s, and SENSOR_FAULT, a storage fault, or no message from the analyzer for 150 s a 5 Hz blink. When the data is synthesized or replayed, three quick blips every 30 s are added on top of the pattern, so the light is labeled too. The analyzer only sees records the store has already appended, so its live view matches what it rebuilds from the log after a restart.
 
 
@@ -30,17 +31,37 @@ Disconnected, corroded, or pulled out of the soil
 Reading stuck at a rail, outside the calibrated dry–wet range, or flat over a whole 10s window
 Sampler marks moisture invalid; analyzer excludes it and makes no watering decision; dashboard says "Sensor problem: soil probe fault" and blanks the reading; plantctl prints "probe fault"
 SENSOR_FAULT soil reason=range|flat value=…, then SENSOR_RECOVERED soil
-ADS1115 ADC
+Soil probe on the Pico's ADC (current build)
+Unplugged from GP26
+The pin floats: the reading may land inside the calibrated range and pass both checks (not yet tested; to be checked in the soak rehearsal)
+If range or flat catches it, as above; if not, the readings are wrongly kept as valid. The soak's fault injection uses the Pico's USB cable unless the rehearsal shows the probe unplug is detected
+SENSOR_FAULT soil reason=range|flat, or nothing
+Pico 2 W and its USB link (current build)
+USB cable out, Pico rebooted, or the tty renumbered
+read() returns EOF or EIO, opening the tty fails, or no line for 3 s; the Pico's line counter skips or goes back
+Sampler closes the tty and reopens it every 10 s; until a line arrives, soil and temperature/humidity are both marked missing. A renumbered tty (ttyACM1) is avoided by using the /dev/serial/by-id name in the unit
+PICO_LOST reason=eof|err|open|silent, PICO_OPEN, PICO_RECOVERED; PICO_GAP lost=N, PICO_RESTART seq=… was=…, PICO_BAD_LINES total=N
+Pico firmware
+Hangs (loop stops)
+The Pico's hardware watchdog is not fed for 5 s; the Pi sees no line for 3 s
+The watchdog reboots the Pico; the USB port re-enumerates and the sampler reopens it. The Pico's first line after it is "# WATCHDOG reboot" (a comment line; the Pi skips it)
+PICO_LOST, then PICO_RECOVERED
+BME280 on the Pico (current build)
+Stops answering, or holds the I2C bus
+Every Pico I2C transfer times out after 20 ms; the Pico re-probes the chip each second
+The Pico sends "t=- rh=-"; temperature/humidity are marked missing and soil logging continues
+SENSOR_FAULT bme280 reason=pico_missing, then SENSOR_RECOVERED bme280
+ADS1115 ADC (I2C build; not wired in the current build)
 Stops responding, or a conversion never completes
 I2C NACK/-EIO, or the single-shot conversion is not ready by the next 1 Hz tick
 Sampler retries, then marks the soil sample missing; BME280 readings continue
 ADC_TIMEOUT with count, then ADC_RECOVERED
-BME280
+BME280 on the Pi's I2C (I2C build)
 Stops responding, wrong chip, or returns skipped-measurement values
 NACK, chip ID ≠ 0x60, or raw value 0x80000 / physically impossible results
 Temperature/humidity marked missing; soil logging continues
 SENSOR_FAULT bme280 reason=nack|id|range, then SENSOR_RECOVERED bme280
-I2C bus
+I2C bus (I2C build)
 SDA held low (bus stuck)
 Both devices fail at once
 Sampler closes and reopens /dev/i2c-1 and re-probes both chips, every 10 s while the bus stays stuck (userspace can't clock SCL itself while the stock driver owns the pins); until a chip answers, all I2C readings are marked missing
@@ -120,7 +141,7 @@ CLOCK_UNSYNCED, then CLOCK_SYNCED offset=…
 
 • Storage and data. What is stored, at what rate, in what format, with what retention, and what happens to it when the power dies mid-write.
 
-Sensor data goes to an append-only log on the microSD card (ext4), written only by plant-store. The log is a series of segment files (seg-<firstseq>.plog, firstseq in 16 hex digits, rolled at 4 MB ≈ 15 days). Each holds fixed 32 B records in host byte order, one per 10 s aggregate: 0.1 Hz, so 8,640 records = 276,480 B/day. bench_plog -K measured exactly that on synthesized data, so segments add no overhead. A record is a 16 B header (CRC32 over bytes 4–31, magic number "PL", log flags, 64-bit sequence number) and a 16 B payload. The usual payload is an aggregate: monotonic seconds and a boot counter, mean soil moisture as a fraction of the pot's calibrated range, the soil spread (max − min) over the window, temperature, humidity, flags (SYNTH, REPLAY, TIME_UNSYNCED, soil invalid, BME280 invalid), and the number of 1 Hz reads in the window. Two log flags mark other payloads. GAP counts aggregates lost upstream, as on a ring overrun or a full storage-fault hold. EVENT is a button press with its GPIO line-event timestamp, or the BOOT marker the store appends on each new kernel boot. The sampler pushes the record into the ring with sequence number and CRC empty; the store stamps both, appends, and calls fdatasync once a minute. Wall time is not stored per record. It is recovered from the store's CLOCK_SYNCED offset=… boot=… output line for that boot.
+Sensor data goes to an append-only log on the microSD card (ext4), written only by plant-store. The log is a series of segment files (seg-<firstseq>.plog, firstseq in 16 hex digits, rolled at 4 MB ≈ 15 days). Each holds fixed 32 B records in host byte order, one per 10 s aggregate: 0.1 Hz, so 8,640 records = 276,480 B/day. bench_plog -K measured exactly that on synthesized data, so segments add no overhead. A record is a 16 B header (CRC32 over bytes 4–31, magic number "PL", log flags, 64-bit sequence number) and a 16 B payload. The usual payload is an aggregate: monotonic seconds and a boot counter, mean soil moisture as a fraction of the pot's calibrated range, the soil spread (max − min) over the window, temperature, humidity, flags (SYNTH, REPLAY, TIME_UNSYNCED, soil invalid, BME280 invalid), and the number of 1 Hz reads in the window (soil reads; BME280 reads aren't counted). The raw probe count is not stored, only the percent of the calibrated range (cut off at 0 and 100 %), so a calibration has to be right before the data it applies to is recorded. Two log flags mark other payloads. GAP counts aggregates lost upstream, as on a ring overrun or a full storage-fault hold. EVENT is a button press with its GPIO line-event timestamp, or the BOOT marker the store appends on each new kernel boot. The sampler pushes the record into the ring with sequence number and CRC empty; the store stamps both, appends, and calls fdatasync once a minute. Wall time is not stored per record. It is recovered from the store's CLOCK_SYNCED offset=… boot=… output line for that boot.
 Power cut mid-write: a record is durable once the fdatasync after it returns, so a cut loses at most the last minute (6 records). On the next start the store scans the last segment and truncates it at the first record whose CRC, magic number or sequence number is wrong. A torn write therefore never leaves a corrupt log, and the store logs "recovered <dir>: next_seq N, K segment(s), B torn bytes dropped". Sequence numbers handed out but never made durable are not reused: a seqmark file reserves them ahead of use. After an unclean reset the store skips past the mark and logs SEQ_GAP from=… to=…, so a reader can see exactly where data may be missing. Records are ordered by sequence number, not timestamp, because monotonic time restarts every boot and wall time is unknown until NTP syncs.
 Retention: nothing is deleted on a schedule. At 276 KB/day a year is about 100 MB, so the card won't fill within the project. If it does, a write that fails with ENOSPC deletes the oldest sealed segment and retries (LOG_ROTATE deleted=1 …). plant-store also accepts -m max_bytes and -a max_days for a size or age limit, checked after each sync; the shipped systemd unit sets neither.
 SQLite (plants.db) holds configuration only: species profiles and calibration. It is read at start and on SIGHUP and is never on the sensor-data path.
@@ -134,8 +155,8 @@ What we use
 What the gap costs
 Soil moisture
 Calibrated volumetric water content sensor (research-grade, over $150)
-Capacitive probe (under $10) through an ADS1115 ADC
-Readings are relative to a per-pot two-point calibration and shift with soil type and temperature. Claim narrowed: we report "percent of this pot's range", never volumetric water content, and we don't compare pots with different soil.
+Capacitive probe (under $10) through the Pico 2 W's 12-bit ADC (an ADS1115 in the M2 design)
+Readings are relative to a per-pot two-point calibration and shift with soil type and temperature. Claim narrowed: we report "percent of this pot's range", never volumetric water content, and we don't compare pots with different soil. The Pico's ADC has 12 bits (0..4095) instead of the ADS1115's 16; the Pico averages 16 reads per line to cut its noise.
 Plant thresholds
 A curated horticultural database with measured thresholds per species
 A hand-built table of 10 common houseplants from extension-service care guides
@@ -150,8 +171,8 @@ No RTC; NTP when the network is up
 Wall time is unknown until NTP syncs after a boot. Records carry monotonic time plus a boot counter, and a boot with no network leaves those records without wall time until sync.
 Temperature accuracy
 Sensor away from any heat source
-BME280 on a short cable near the Pi
-The Pi's heat can read 1 to 3 °C high. We mount the sensor on a 20 cm cable and measure the offset against a reference thermometer.
+BME280 on a short cable near the Pi and the Pico
+The boards' heat can make it read high. The 2026-12-04 bring-up read 40 °C at 17.8 % RH, far above the room. We mount the sensor on a 20 cm cable away from the boards and measure any remaining offset against a reference thermometer (README step 4b).
 Power
 Small UPS to ride through outages
 Wall adapter only
@@ -164,6 +185,10 @@ Actuator
 Metered pump with a flow sensor
 Optional relay and a small pump, time-limited to 30 s
 No feedback on how much water was delivered. May be dropped if time runs short; the core claim is the reminder, not auto-watering.
+Sensor interface
+Sensors on the Pi's own I2C bus, read on the Pi's clock
+A Pico 2 W reads them and sends one line a second over USB serial (decided 2026-12-02: on the Pi 5, i2cdetect showed nothing, while both sensors worked on the Pico)
+A second device and a USB link that can fail (failure table rows). The Pico's 1 s and the Pi's 1 s are separate clocks, so a window now and then has 9 reads instead of 10, and a reading can be up to ~1 s older than the tick that uses it; eval #1 measures the Pi's tick, not the Pico's read. The raw soil count reaches the Pi but isn't stored.
 Pressure
 —
 BME280 pressure channel
@@ -273,3 +298,4 @@ How the boundary stays visible in the repository:
 | 10 | Failure table: the UI shows "probe fault" or "flags storage fault"; the "driver" recovers a stuck bus | The dashboard says each fault in words and blanks the numbers it makes unusable ("Sensor problem: soil probe fault", "Storage problem"); an fdatasync EIO exits 2 so the supervisor restarts the store; the sampler reopens the bus every 10 s | Match the table to the code that exists | Failure table rows; ddccb74, 2026-11-09 |
 | 11 | Fixed ownership split between Quinn and Larry | Claim-on-start: nobody owns a subsystem until they commit a claim; both must explain everything | We didn't know each other's experience or availability well enough to split the work up front, so each partner takes a subsystem when they start working on it | Ruling 5; Ownership map above, CLAUDE.md |
 | 12 | Recorded logs replay "at up to 1000× speed" | plant-sampler -R replays a CSV of 10 s aggregates; -x accepts 1-1000, but the speed is paced by free ring slots, so the real ceiling is about 640× (688× measured). It never drops a record, and REPLAY_DONE logs the speed reached | The store drains the ring once a second and the ring has 64 slots; dropping records to go faster would make the replay a different recording | Constraints table, Test duration row; sampler/replay.[ch], tests/test_replay.c, 2026-11-14 |
+| 13 | Soil probe through an ADS1115 and the BME280 on the Pi's I2C bus (/dev/i2c-1, 0x48 and 0x76) | Both sensors on a Pico 2 W (probe on ADC0, BME280 on I2C0), one line a second over USB serial, read by plant-sampler -U. The I2C path stays in the sampler, tested, but isn't wired. The Pico has a 5 s hardware watchdog and 20 ms I2C timeouts so a hang can't stop the data for good | On the Pi 5, i2cdetect -y 1 showed nothing, while both sensors worked on the Pico (Larry, 2026-12-02); this was the faster path to real readings before the soak ("option B") | sampler/pico.[ch], tests/test_pico.c, pico/plant-pico.c, 2026-12-04; failure table rows "Pico 2 W", "Pico firmware", "BME280 on the Pico" |

@@ -70,6 +70,7 @@ they start it. To take one: add it under your name below, commit
 - plumbing: plantmon/config/plantmon.conf, plantmon/Makefile,
   plantmon/scripts/install.sh
 - soak recording: plantmon/soak/ (soak.sh, plantmon-soak.service, plog_dump)
+- Pico firmware: plantmon/pico/ (plant-pico.c, CMakeLists.txt, README.md)
 
 
 **Cross-boundary contracts.** Changing any of these needs the other partner's

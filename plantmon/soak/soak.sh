@@ -37,7 +37,7 @@
 #
 # Alerts, checked every HEALTH_EVERY s while recording: no new record for STALE_S,
 # the unit not active, a failed backup, < 500 MB free, CPU >= 80 C, throttling, new
-# daemon fault lines (RESTART, SENSOR_FAULT, PICO_LOST, GIVE_UP, ...), new kernel
+# daemon fault lines (RESTART, DAEMON_FATAL and DAEMON_FAULTS below), new kernel
 # storage errors, under-voltage, USB disconnects or overheating. Each one is a
 # "### ALERT" line in faults.log, a syslog warning and a `wall` message to logged-in
 # terminals; "### ALERT-CLEARED" when a condition ends. `status` lists the active ones.
@@ -45,8 +45,8 @@
 # The verdict also checks the data itself (readings.csv): invalid soil/BME280
 # windows, windows with < 10 reads and temperature/humidity out of range must each
 # stay <= QUALITY_MAX_PCT % of readings; SYNTH/REPLAY rows fail a real soak; a value
-# unchanged for STUCK_S warns (stuck sensor?). Daemon GIVE_UP/STORE_FAULT/
-# LOG_CORRUPT_SEGMENT and kernel storage/memory errors fail; sensor faults,
+# unchanged for STUCK_S warns (stuck sensor?). Daemon GIVE_UP / storage faults /
+# LOG_CORRUPT_SEGMENT (DAEMON_FATAL) and kernel storage/memory errors fail; sensor faults,
 # under-voltage, USB disconnects and overheating warn (expected around a fault).
 #
 # start uses plantmon-soak.service when it is installed (scripts/install.sh): systemd
@@ -95,8 +95,18 @@ QUALITY_MAX_PCT=${QUALITY_MAX_PCT:-1}
 STUCK_S=${STUCK_S:-7200}
 
 # Log words (grep -E). Daemon words are the daemons' own logmsg tokens.
-DAEMON_FATAL='GIVE_UP|STORE_FAULT|LOG_CORRUPT_SEGMENT'
-DAEMON_FAULTS='SENSOR_FAULT PICO_LOST ADC_TIMEOUT I2C_BUS_STUCK TICK_MISSED RING_FULL BAD_BEAT CALIBRATION_MISSING'
+# FATAL: records lost or the log damaged. STORAGE_FAULT/STORAGE_HOLD_FULL are the
+# store's own lines; STORE_FAULT is the analyzer's echo of them.
+DAEMON_FATAL='GIVE_UP|STORE_FAULT|STORAGE_FAULT|STORAGE_HOLD_FULL|LOG_CORRUPT_SEGMENT'
+# Faults: warn, and expected around an injected fault. By daemon:
+#   sampler    SENSOR_FAULT PICO_LOST PICO_GAP PICO_RESTART PICO_BAD_LINES ADC_TIMEOUT
+#              I2C_BUS_STUCK TICK_MISSED T2_BEHIND RING_FULL BUTTON_EVENTS_LOST
+#              CALIBRATION_MISSING
+#   store      SEQ_GAP (records skipped after an unclean stop)
+#   analyzer   LOG_UNREADABLE MQ_BAD
+#   ui         ANALYZER_SILENT ANALYZER_UNREACHABLE
+#   supervisor BAD_BEAT STOP_TIMEOUT
+DAEMON_FAULTS='SENSOR_FAULT PICO_LOST PICO_GAP PICO_RESTART PICO_BAD_LINES ADC_TIMEOUT I2C_BUS_STUCK TICK_MISSED T2_BEHIND RING_FULL BUTTON_EVENTS_LOST CALIBRATION_MISSING SEQ_GAP LOG_UNREADABLE MQ_BAD ANALYZER_SILENT ANALYZER_UNREACHABLE BAD_BEAT STOP_TIMEOUT'
 KERNEL_FATAL='I/O error|EXT4-fs error|mmc[0-9]+:.*(error|timed? ?out)|Out of memory|oom-kill|Kernel panic|Oops'
 KERNEL_UV='[Uu]nder-?voltage'
 KERNEL_USB='USB disconnect'
@@ -381,8 +391,8 @@ quality() {  # $1 = run dir
 	jl=$d/journal.log
 	[ -n "$UNIT" ] && [ -s "$d/journal-full.log" ] && jl=$d/journal-full.log
 	n=$(grep -Ec "$DAEMON_FATAL" "$jl")
-	if [ "$n" = 0 ]; then echo "PASS no GIVE_UP / STORE_FAULT / LOG_CORRUPT_SEGMENT lines"
-	else echo "FAIL $n GIVE_UP / STORE_FAULT / LOG_CORRUPT_SEGMENT line(s), first: $(grep -Em1 "$DAEMON_FATAL" "$jl" | cut -c1-160)"; fi
+	if [ "$n" = 0 ]; then echo "PASS no ${DAEMON_FATAL//|/ / } lines"
+	else echo "FAIL $n ${DAEMON_FATAL//|/ / } line(s), first: $(grep -Em1 "$DAEMON_FATAL" "$jl" | cut -c1-160)"; fi
 	for w in $DAEMON_FAULTS; do
 		n=$(grep -c " $w" "$jl")
 		[ "$n" -gt 0 ] && { echo "WARN $n $w line(s) (expected around an injected fault: see faults.log)"; any=1; }
