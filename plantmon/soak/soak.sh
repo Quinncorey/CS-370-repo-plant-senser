@@ -412,7 +412,7 @@ quality() {  # $1 = run dir
 # ---------------------------------------------------------------- setup
 prepare() {
 	local dur=172800 out="" logdir="$STATE/log" unit=plantmon logfile="" backup="" opt cnt start_seq t
-	local force=0 pf_out="" pf_rc=0
+	local force=0 pf_out="" pf_rc=0 rev
 	OPTIND=1
 	while getopts "fd:o:l:b:u:L:" opt; do
 		case $opt in
@@ -497,8 +497,17 @@ prepare() {
 		echo "host: $(hostname)   $(uname -a)"
 		[ -r /proc/device-tree/model ] && echo "board: $(tr -d '\0' < /proc/device-tree/model)"
 		command -v vcgencmd >/dev/null && vcgencmd version 2>&1 | sed 's/^/firmware: /'
-		echo "git: $(git -C "$HERE" rev-parse HEAD 2>/dev/null || echo unknown)" \
-		     "$(git -C "$HERE" status --porcelain 2>/dev/null | grep -q . && echo '(uncommitted changes)')"
+		# Which code ran: the checkout this script is in (make soak), else what
+		# scripts/install.sh recorded (plantmon-soak in /usr/local/bin). Root sees a
+		# user's checkout as "dubious ownership" unless safe.directory allows it.
+		if rev=$(git -c safe.directory='*' -C "$HERE" rev-parse HEAD 2>/dev/null); then
+			echo "git: $rev" \
+			     "$(git -c safe.directory='*' -C "$HERE" status --porcelain 2>/dev/null | grep -q . && echo '(uncommitted changes)')"
+		elif [ -r "$HERE/../share/plantmon/build-info" ]; then
+			echo "git (from install): $(cat "$HERE/../share/plantmon/build-info")"
+		else
+			echo "git: unknown"
+		fi
 		echo "plog dir: $logdir   soak starts at seq $start_seq"
 		echo "plog_count at start: $cnt"
 		echo "sleep.target: $(systemctl is-enabled sleep.target 2>/dev/null)"

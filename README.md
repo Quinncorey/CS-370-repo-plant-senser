@@ -19,7 +19,8 @@ Why it exists: PROBLEM.md. How it works: DESIGN.md. Results: EVALUATION.md.
   labels everything FAKE.
 - **Nothing has run on a Raspberry Pi yet.** Steps marked
   **[Pi: not yet run]** are what should work; they haven't been checked.
-- Not built yet: `make install`, `make deploy`. Install by hand (step 6).
+- Not built yet: `make install`, `make deploy`. Install with `sudo scripts/install.sh`
+  (step 6).
 - Soak recording: `make soakcheck` (1 h) and `make soak` (48 h) exist since
   2026-12-04 (step 8); checked off-Pi only [SYNTH], never on the board.
 
@@ -74,16 +75,21 @@ and the probe calibration. The sampler won't start without a calibration row.
     sudo sqlite3 -bail $STATE/plants.db "
       INSERT INTO plant(name, species_id, channel)
         VALUES ('My pot', (SELECT id FROM species WHERE name='pothos'), 0);
-      INSERT INTO calibration(channel, raw_dry, raw_wet) VALUES (0, 20000, 10000);"
+      INSERT INTO calibration(channel, raw_dry, raw_wet) VALUES (0, 3300, 1500);"
 
 Species in the seed table: basil, cactus, fern, jalapeno, monstera, peace lily,
 pothos, rose, snake plant, succulent.
 
-The 20000/10000 calibration is a placeholder. On the Pi, replace it with the
-probe's real readings (two-point calibration) **[Pi: not yet run]**: run
-`build/bin/plant-sampler -v` (prints each reading; runs even uncalibrated),
-note the raw value with the probe in dry air and then in a glass of water, and
+The 3300/1500 calibration is a placeholder. The sensors are on the Pico 2 W, so
+raw soil is the **Pico's 12-bit count (0..4095)**, not the ADS1115's: a calibration
+on the old ADS1115 scale (e.g. 20000/10000) marks every reading invalid and fails
+the soak. On the Pi, replace it with the probe's real readings (two-point
+calibration) **[Pi: not yet run]**: stop plantmon if it is running (one reader per
+tty), then run `build/bin/plant-sampler -U /dev/serial/by-id/<the Pico> -v` (prints
+`soil_raw=` each second; runs even uncalibrated), note the raw value with the probe
+in dry air and then in a glass of water, and
 `UPDATE calibration SET raw_dry=..., raw_wet=... WHERE channel=0;`.
+Capacitive probes read higher when dry, so raw_dry > raw_wet.
 
 ## 5. Try it without a Pi (synthesized data)  [lab: 2026-11-10]
 Runs the real daemons under the real supervisor on any Linux machine.
@@ -168,25 +174,27 @@ Result, 1 h on the lab machine (HEAD a0fa0f3):
   reads the queue yet)
 The one unlabeled record is the store's BOOT event: the store really started.
 
-## 6. Install on the Pi by hand  [Pi: not yet run]
+## 6. Install on the Pi  [Pi: not yet run]
 `make install` doesn't exist yet. From `plantmon/`, after steps 3 and 4:
 
-    sudo install -m 0755 build/bin/plant-supervisor build/bin/plant-store \
-        build/bin/plant-sampler build/bin/plant-ui build/bin/plantctl /usr/local/bin/
-    sudo install -d /usr/local/share/plantmon/web
-    sudo install -m 0644 ui/web/* /usr/local/share/plantmon/web/
-    sudo install -m 0644 systemd/plantmon.service /etc/systemd/system/
-    sudo install -m 0644 systemd/plantmon.tmpfiles.conf /etc/tmpfiles.d/plantmon.conf
-    sudo systemd-tmpfiles --create /etc/tmpfiles.d/plantmon.conf
-    systemctl show -p RuntimeWatchdogUSec   # must be 0: systemd must not hold /dev/watchdog
-    sudo systemctl daemon-reload
-    sudo systemctl enable --now plantmon
+    sudo scripts/install.sh                 # rerun after every rebuild
+    sudo systemctl enable --now plantmon    # or restart, if it was already running
     journalctl -u plantmon -f
+
+`install.sh` copies all six programs (plant-supervisor, plant-store,
+plant-sampler, plant-analyzer, plant-ui, plantctl) to `/usr/local/bin`, the web page to
+`/usr/local/share/plantmon/web`, `plantmon.service` and its tmpfiles entry, creates
+plants.db if it is missing (never overwrites it), installs the soak recorder, and
+records the installed git commit in `/usr/local/share/plantmon/build-info` (the soak's
+`meta.txt` quotes it). It never starts or enables plantmon. It warns if systemd holds
+`/dev/watchdog` (RuntimeWatchdogUSec must be 0), if the unit has no sampler `-U`
+(it wouldn't read the Pico) or doesn't start plant-analyzer. A hand-edited
+`/etc/systemd/system/plantmon.service` that differs from the repo's is kept as
+`plantmon.service.bak`: put the change into `systemd/plantmon.service` instead.
 
 The service runs as root (the watchdog is root-only), starts only the
 supervisor, and doesn't wait for the network: the device must work with the
-cable unplugged. plant-analyzer is commented out of the unit until it exists.
-A stop (`systemctl stop plantmon`) is clean and must not reset the board.
+cable unplugged. A stop (`systemctl stop plantmon`) is clean and must not reset the board.
 
 ## 7. Use it  [Pi: not yet run]
 - Dashboard: http://<pi address>:8080/ from a device on the same home
@@ -215,7 +223,7 @@ note-for-quinn-service.txt):
     sudo apt install sysstat rsync                 # pidstat; rsync for backups
     sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
     cd plantmon && make && make test               # must be green
-    sudo scripts/install.sh                        # plantmon-soak, plog_count, plog_dump, the unit
+    sudo scripts/install.sh                        # daemons, units, plantmon-soak, plog_count, plog_dump
     sudo plantmon-soak preflight -b /mnt/soakusb   # every check below; must end "GO"
 
 Backup stick (FAT or ext4), mounted at the same place after every boot:
@@ -295,6 +303,14 @@ At the end the directory is packed into `<run dir>.tar.gz` and copied to the bac
 place: the raw logs to submit. The verdict fails on any RESTART line, so a soak with
 an injected fault that restarts a daemon reads FAIL there by design; `faults.log`
 says why. A sensor unplug doesn't restart anything.
+
+**Choosing the injected fault.** For a soak that can still read PASS, unplug the soil
+probe (or the Pico's USB cable) and plug it back within about 25 minutes, with a
+`note` before and after. While it is out, every 10 s reading is marked invalid, and
+those may be at most 1 % of the run (about 170 readings, 28 min, in 48 h); the
+SENSOR_FAULT / PICO_LOST lines and the USB disconnect only WARN. A `kill -9`, a
+SIGSTOP or a power pull restarts something and reads FAIL by design (see above):
+use those for evals #3-#5, or say in EVALUATION.md why the verdict reads FAIL.
 
 ## Repository map
 | Path | What it is | Claimed by |
