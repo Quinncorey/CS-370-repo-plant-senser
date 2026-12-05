@@ -1,0 +1,30 @@
+# plantmon-soak.service: the soak recorder (soak/soak.sh), kept alive by systemd.
+# Installed (not enabled) by scripts/install.sh. `plantmon-soak start` enables and
+# starts it; the end of the run disables it again. Never edit a run by hand here:
+# use plantmon-soak start | status | note | stop.
+#
+# - Restart=on-failure: a crashed recorder comes back in 10 s and resumes the run.
+# - WantedBy=multi-user.target while enabled: after a reboot (power-pull fault) it
+#   starts again by itself and resumes the same run directory.
+# - On shutdown the recorder gets SIGTERM, pauses the run (one line in faults.log),
+#   takes a last backup and exits 0. Only `stop` or the end of the duration finishes.
+
+[Unit]
+Description=plant-senser soak recorder
+# After= also orders the stop: on shutdown the recorder stops (and backs up) before
+# plantmon and before the disks, the USB backup stick included, are unmounted.
+After=plantmon.service local-fs.target remote-fs.target time-sync.target
+Wants=plantmon.service
+
+[Service]
+Type=simple
+Environment=STATE=/var/lib/plantmon
+ExecStart=/usr/local/bin/plantmon-soak _service
+Restart=on-failure
+RestartSec=10
+# SIGTERM to the script only; it stops its own collectors and backs up.
+KillMode=mixed
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

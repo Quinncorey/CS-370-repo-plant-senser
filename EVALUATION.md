@@ -135,6 +135,28 @@ rotates the oldest segment out (LOG_ROTATE, nothing lost). EIO holds records and
 them in order. A full hold writes one SYNTH GAP record. An fdatasync EIO logs
 STORAGE_FAULT and exits 2. Real power pulls on the microSD are still to run on the Pi.
 
+## 48 h soak: how it is recorded (not yet run)
+
+Added 2026-12-04 (Larry's session). The soak runs the installed `plantmon.service` on
+the Pi with real sensors; `soak/soak.sh` only records (README step 8 lists every file).
+Where each number in this file will come from:
+
+- **#2 data loss:** `plog_dump.txt` (`jumps=`, `gap_recs=`) for the soak window, from
+  the first seq the store wrote after the start, and `plog_count.txt` for the whole log.
+- **#8 storage growth:** `health.csv` `plog_bytes`, last row minus first, per day.
+- **#9 CPU and RSS:** `pidstat.log`, one row per `plant-*` process every 10 s, the
+  whole 48 h (restarted daemons are included by name, not pid).
+- **48 h proof:** `readings.csv` covers `wall_span_s` ≥ 172,800 (in `plog_dump.txt`);
+  wall time comes from the store's `CLOCK_SYNCED offset=` line for each boot.
+- **Injected fault:** `faults.log` (`soak.sh note`) against the daemon's own line in
+  `journal.log` (e.g. SENSOR_FAULT), both wall-clock stamped.
+
+Dry run 2026-12-04, lab machine (beijing), [SYNTH], supervisor -W + store + sampler -S,
+following the stamped stderr file (`-L`) since there's no systemd unit off-Pi:
+150 s run: 15 aggregates, 0 jumps, 0 RESTART, verdict PASS. Second run with a
+`kill -9` of the sampler after a `note`: the RESTART line is 19 ms after the note and
+the verdict reads FAIL as designed.
+
 ## Limitations: closing the loop on the constraints table
 
 Each row is one constraint from DESIGN.md's "Constraints and substitutions" table: what

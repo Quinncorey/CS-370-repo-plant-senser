@@ -1,0 +1,43 @@
+Note for Quinn: plantmon.service change needed before the 48 h soak
+From Larry's session, 2026-12-04. plantmon/systemd/ is yours, so nothing in it has
+been edited. This is a draft for you to accept, change or reject.
+
+Why: the soak records whatever plantmon.service runs. Today the unit would give 48 h
+of sensor faults and no forecast:
+  1. plant-sampler has no -U, so it reads I2C on the Pi. The sensors are on the
+     Pico 2 W over USB (option B, decided 2026-12-02; sampler -U exists since the
+     LarryPicoAdding merge, see plantmon/pico/README.md).
+  2. plant-analyzer is still commented out of the unit. It is built, tested and
+     merged (it is in `make all` and `make test`), and to_do.txt already lists
+     "uncomment the analyzer in systemd/plantmon.service" for you.
+
+Proposed ExecStart (only the two marked lines change):
+
+  ExecStart=/usr/local/bin/plant-supervisor \
+      -c "plant-store /usr/local/bin/plant-store" \
+      -c "plant-analyzer /usr/local/bin/plant-analyzer" \                      <- new
+      -c "plant-sampler /usr/local/bin/plant-sampler -U /dev/serial/by-id/PICO" \  <- -U
+      -c "plant-ui /usr/local/bin/plant-ui"
+
+Points for you to decide:
+  a. Device path. /dev/ttyACM0 can become ttyACM1 after a USB re-plug or a reboot
+     with another CDC device attached. /dev/serial/by-id/usb-Raspberry_Pi_Pico_...-if00
+     is stable. Larry will paste the real name from `ls -l /dev/serial/by-id/` on the
+     Pi; it has no spaces, so the supervisor's -c split is fine with it.
+  b. Analyzer position. The unit's comment says "add it after plant-store, before
+     plant-ui"; the draft puts it right after plant-store, before the sampler. If the
+     start-order rule ("each consumer is ready before its producer") wants it
+     elsewhere, move it.
+  c. gpiochip. Larry's Pi 5 shows gpiochip0 with 54 lines (PROMPTLOG 2026-12-02, and
+     the sampler logged gpiochip0, button=ok), so the defaults stand: no -G / -g.
+  d. Update the header comment (the "left out until it exists" paragraph) and
+     TimeoutStopSec stays 30 (20 s needed with the analyzer).
+
+Related, found 2026-12-04 while testing the soak recorder off-Pi: the supervisor's -c
+splits on spaces, so a binary path containing a space fails with exec ENOENT
+(status 127, restarted forever). Larry's lab checkout is under ".../term project/",
+so hand runs from there break. The installed /usr/local/bin paths are not affected.
+Worth a line in the supervisor's usage comment, or a quoting rule, your call.
+
+After your OK, on the Pi: sudo install -m 0644 systemd/plantmon.service
+/etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl restart plantmon

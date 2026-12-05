@@ -7,6 +7,8 @@
 #                   installed on the CS lab machines)
 #   make memcheck   unit tests under valgrind
 #   make bench      fsync-interval sweep for the mechanism D write-up
+#   make soakcheck  1 h soak against the running plantmon.service (Pi, root)
+#   make soak       48 h soak, detached (soak/soak.sh status | note | stop)
 
 BUILD    ?= build
 CC       ?= cc
@@ -32,10 +34,10 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/fake_analyzer $(BUILD)/bin/test_plantctl $(BUILD)/bin/test_led_pattern \
              $(BUILD)/bin/test_ui $(BUILD)/bin/test_http $(BUILD)/bin/plog_count $(BUILD)/bin/test_logline \
              $(BUILD)/bin/test_window $(BUILD)/bin/test_model $(BUILD)/bin/test_analyzer \
-             $(BUILD)/bin/test_pico
+             $(BUILD)/bin/test_pico $(BUILD)/bin/plog_dump $(BUILD)/bin/test_plog_dump
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
-.PHONY: all test asan memcheck bench clean
+.PHONY: all test asan memcheck bench clean soak soakcheck
 all: $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-supervisor \
      $(BUILD)/bin/plantctl $(BUILD)/bin/plant-ui $(BUILD)/bin/plant-analyzer
 
@@ -144,6 +146,16 @@ $(BUILD)/bin/plog_count: $(BUILD)/tests/plog_count.o $(PLOG_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
+# Soak recording (soak/soak.sh): plog -> CSV with wall time. Read-only, like plog_count.
+$(BUILD)/bin/plog_dump: $(BUILD)/soak/plog_dump.o $(PLOG_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
+$(BUILD)/soak/test_plog_dump.o: CFLAGS += -Itests
+$(BUILD)/bin/test_plog_dump: $(BUILD)/soak/test_plog_dump.o $(PLOG_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
 $(BUILD)/bin/crashsim: $(BUILD)/tests/crashsim.o $(PLOG_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
@@ -247,6 +259,7 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_http
 	$(BUILD)/bin/test_replay $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler
 	$(BUILD)/bin/test_logline $(BUILD)/bin/plant-supervisor $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-ui data ui/web
+	$(BUILD)/bin/test_plog_dump $(BUILD)/bin/plog_dump
 
 asan:
 	$(MAKE) BUILD=build/asan CC=clang SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" test
@@ -296,6 +309,19 @@ memcheck: all $(TESTS)
 		--trace-children-skip='*/fake_analyzer' \
 		$(BUILD)/bin/test_ui $(BUILD)/bin/plant-ui $(BUILD)/bin/fake_analyzer ui/web
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_http
+	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
+		$(BUILD)/bin/test_plog_dump $(BUILD)/bin/plog_dump
+
+# 48 h soak against the installed plantmon.service (run on the Pi, as root).
+# It detaches: check it with `soak/soak.sh status`, end it early with `soak/soak.sh stop`.
+# Options go in SOAK_ARGS, e.g. make soak SOAK_ARGS="-b /mnt/soakusb".
+soak: $(BUILD)/bin/plog_count $(BUILD)/bin/plog_dump
+	soak/soak.sh start $(SOAK_ARGS)
+
+# 1 h miniature of the soak, in the foreground. Fails on a seq jump, a gap or
+# bad record, a RESTART line, or fewer than 99 % of the expected aggregates.
+soakcheck: $(BUILD)/bin/plog_count $(BUILD)/bin/plog_dump
+	soak/soak.sh run -d 3600 $(SOAK_ARGS)
 
 bench: $(BUILD)/bin/bench_plog
 	$(BUILD)/bin/bench_plog
