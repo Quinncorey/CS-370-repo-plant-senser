@@ -1,4 +1,14 @@
 Note for Quinn: plantmon.service change needed before the 48 h soak
+
+STATUS 2026-12-04 (later the same day): the ExecStart change below is merged (PR #40:
+analyzer added, sampler -U /dev/ttyACM0). Still open for you:
+  - (a) below: swap /dev/ttyACM0 for the /dev/serial/by-id/ name once Larry pastes it.
+  - New: should the sampler log the raw soil count? The plog keeps only the calibrated
+    percent (cut off at 0/100 %), so a wrong calibration can't be undone after the
+    soak, and eval #10 gets no raw values from it. Suggestion: one journal line a
+    minute with the window's mean raw count (no record format change). Your call,
+    sampler is your claim; to_do.txt "Quinn, doable now off-Pi".
+  - The -c space-splitting note at the end is still open.
 From Larry's session, 2026-12-04. plantmon/systemd/ is yours, so nothing in it has
 been edited. This is a draft for you to accept, change or reject.
 

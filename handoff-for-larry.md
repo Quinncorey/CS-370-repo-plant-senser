@@ -1,5 +1,10 @@
 # Handoff for Larry
 From Quinn, 2026-11-19. Everything you need to pick up your part, in order.
+
+> Status 2026-12-04: kept as a record. Sections 1-3 are done (analyzer A1-A6 merged
+> 2026-12-02; Larry took the plumbing and soak recording; the proto.h decisions are
+> answered in note-for-larry-proto.txt). The Pi works and the sensors are on a Pico 2 W
+> (README). What's left is in to_do.txt.
 Nothing in your area (analyzer/, proto.h) has been edited; these are pointers.
 
 ## Where the project is

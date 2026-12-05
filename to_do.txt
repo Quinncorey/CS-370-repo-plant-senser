@@ -1,5 +1,5 @@
 plant-senser: project to-do list, sorted by milestone
-(updated 2026-12-02. Rule from 2026-12-02: when an item is done, DELETE it; when part
+(updated 2026-12-04. Rule from 2026-12-02: when an item is done, DELETE it; when part
 of one is done, rewrite it to say only what is left. The history is in git.)
 =====================================================================================
 Tags: [Q] Quinn  [L] Larry  [Both] shared  [?] unclaimed in the design doc
@@ -10,18 +10,20 @@ every milestone M1-M5.
 
 TPD3: FINAL SUBMISSION CHECKLIST  (added 2026-12-02, from the TPD3 handout)
 ---------------------------------------------------------------------------
-Status as of 2026-12-02: off-Pi work is green (26/26 test + asan, 2026-11-19).
+Status as of 2026-12-04: off-Pi work is green (30/30 test + asan, 2026-12-04, branch
+LarrySoakFixes).
 Size 2026-12-02 (git-tracked, raw lines incl. comments/blanks): C 15,552 (.c 14,423 +
 .h 1,129) = product 7,553 + tests 7,999; plus web 200, Makefile 272, scripts 131,
 SQL 70. Analyzer: built 2026-12-02 (A1-A6, branch LarryAnalyzer, 8 commits).
-SENSORS NOT ON THE PI YET (corrected 2026-12-02, Larry's Pi 5 PROMPTLOG entry): both
-sensors work, but wired to the Pico 2 W, not the Pi. On the Pi, i2cdetect -y 1 is
-empty and no real reading has reached our daemons. Decided: option B (Pico sends one
-line per second over USB serial; plant-sampler reads it). Next: check /dev/ttyACM0,
-fix the line format, serial-reader plan (Quinn's OK, sampler is Quinn's claim).
-Still missing: the sensor path, our daemons on the Pi, the 48 h soak.
+SENSORS ARE ON THE PICO 2 W (option B, decided 2026-12-02): the Pico sends one PM1
+line a second over USB serial and plant-sampler -U reads it (merged 2026-12-04,
+plantmon/pico/). A bring-up run on the Pi read real values through -U (soil raw ~3200
+in dry air; BME280 40 C at 17.8 % RH, too warm). plantmon.service runs the analyzer
+and the sampler with -U since 2026-12-04.
+Next, in order: flash the firmware with the watchdog, calibrate (README 4a), fix the
+temperature (README 4b), install + run plantmon on the Pi, 1 h rehearsal, 48 h soak.
 Due date: ________ (fill in).
-Critical path: sensors on the Pi -> 48 h soak -> EVALUATION.md numbers.
+Critical path: calibration + temperature -> rehearsal -> 48 h soak -> EVALUATION.md numbers.
 
 Group files:
 [ ] Repo: source + .git, 40+ worthwhile commits across both partners, NO squash.
@@ -29,10 +31,13 @@ Group files:
     transcripts, memos, PROMPTLOG and merges; his 8 analyzer commits are on branch
     LarryAnalyzer (pushed 2026-12-02, PR to open/merge). His Pi work still needs to land.
 [ ] README.md: clean Pi -> running system (set up the Pi, attach sensors, build, run).
-    Sections 1, 2, 6, 7 still say [Pi: not yet run]; fill them from Larry's bring-up
-    (wiring photo/table, Pi 5 OS + i2c enable, real driver names from dmesg).
+    2026-12-04: status, wiring table (Pico), step 2, calibration (4a) and temperature
+    (4b) updated. Left: wiring photo, mark steps 1, 2, 4a, 4b, 6, 7 as run once they
+    are, the Pi 5 watchdog driver name from dmesg.
 [ ] PROBLEM.md: final pass (last edited 2026-11-10).
-[ ] DESIGN.md: final pass; analyzer sections as built (see M5 Documents below).
+[ ] DESIGN.md: final pass; analyzer sections as built (see M5 Documents below). The
+    Pico build is in since 2026-12-04 (mechanism text, failure rows, constraints row,
+    changelog row 13); the diagram image still shows the I2C sensors.
 [ ] EVALUATION.md, 3-4 pages (today ~2,400 words, mostly "Not yet run"). Needs:
     [ ] Timing, idle AND loaded (stress-ng on all 4 cores), on the Pi: #1 tick jitter
         (24 h, real sensors) and #7 button -> dashboard (the analyzer pushes an EVENT
@@ -52,6 +57,10 @@ Group files:
     Run on the Pi, real sensors, one injected fault. Leave margin to run it twice:
     start no later than ~5 days before the due date. Recorder built 2026-12-04
     (`make soak`, soak/soak.sh, README step 8); the tarball it writes is the proof.
+    Fault words (2026-12-04): the verdict now also fails on STORAGE_FAULT /
+    STORAGE_HOLD_FULL and warns on PICO_GAP/RESTART/BAD_LINES, SEQ_GAP, ANALYZER_SILENT
+    and others. If plant-ui logs ANALYZER_UNREACHABLE at service start, wait 10 min
+    after starting plantmon before the preflight (it refuses on fault lines < 10 min old).
 
 Per-partner files (Quinn AND Larry, each):
 [ ] PROMPTLOG.md, 6-10 annotated episodes, including:
@@ -62,23 +71,41 @@ Per-partner files (Quinn AND Larry, each):
       sensor-debug transcript (e57d5f7) or his analyzer; (2) a hardware episode
       where Larry's real output (dmesg, i2cdetect) drove a fix, or join him at the
       Pi. Also: the 11-11..14 entry still says "Commit: pending"; fill in the hash.
-    Larry: 6 episodes (2026-12-02). Have: review of Quinn's work (12-02, three episodes),
+    Larry: 6 episodes (2026-12-02; the 2026-12-04 soak-readiness review isn't logged yet). Have: review of Quinn's work (12-02, three episodes),
       hardware feedback (12-02 Pi 5 first run: i2cdetect, pinctrl), revised plan (12-02,
       option B). Missing: a rejected or modified diff. Candidates from the 2026-12-02
       analyzer session: the button test that passed with the button EVENT removed (caught
       by a mutant), or the revised plan (one poll loop instead of T1-T4 + mutex).
 [ ] REFLECTION, one page each: each partner writes their own (REFLECTION-quinn.md,
     REFLECTION-larry.md is a stub).
-[ ] .jsonl transcripts copied out: Larry analyzer sessions and any later Pi sessions
-    (M4 Pi sessions and the M5 review are in). Quinn: recopy
+[ ] .jsonl transcripts copied out: any later Pi sessions (M4 Pi sessions, the M5 review,
+    the analyzer and 2026-12-04 Pico/soak sessions are in). Quinn: recopy
     c39a06c2 at the end of this session, and copy any later sessions.
 
 Larry (needs doing by Larry; Quinn can't on the board):
+[ ] Build and flash the Pico firmware with the watchdog + I2C timeouts (6516e59; it has
+    never been compiled: no Pico SDK in the lab). Check PM1 lines still arrive
+    (pico/README step 2). Optional check: hold the BME280's SDA to GND for a few s,
+    the lines must go on with t=- rh=- (I2C timeout), not stop.
+[ ] Calibrate the probe on the Pico's 0..4095 scale (README 4a); keep dry.txt/wet.txt.
+[ ] Temperature: move the BME280 away from the boards, compare with a thermometer
+    (README 4b). Target +/- 1 C. Offset in firmware only if a steady error remains.
+[ ] 1 h rehearsal: VERDICT PASS, windows with < 10 reads well under 1 %, no
+    SENSOR_FAULT soil reason=flat. Try the probe unplug: if no SENSOR_FAULT soil
+    within 20 s (floating ADC pin), inject a Pico USB unplug in the soak instead.
+[ ] Claim plantmon/pico/ in CLAUDE.md (needs the explicit-permission edit).
 [ ] ON-PI CHECKLIST (below), hardware bring-up evidence into the repo.
 [ ] Start the 48 h soak (`sudo make soak`; `soak/soak.sh note` before the fault);
     send the soak-*.tar.gz.
 
 Quinn, doable now off-Pi:
+[ ] plantmon.service: replace -U /dev/ttyACM0 with the /dev/serial/by-id/ name once
+    Larry pastes it (a re-plug or reboot can renumber ttyACM0).
+[ ] Decide: should the sampler log the raw soil count? The plog keeps only the
+    calibrated percent (cut off at 0/100 %), so a wrong calibration can't be undone and
+    eval #10 has no raw values from the soak. Option: one journal line a minute with the
+    window's mean raw count (no record format change). Or accept and say so in
+    EVALUATION.md. Decide before the soak.
 [ ] EVALUATION.md: mechanism comparisons.
 [ ] Review one of Larry's episodes (analyzer or sensor bring-up) once it exists.
 [ ] Drop the TODO(Larry) comment in replayer() (LarryAnalyzer is merged; the analyzer
@@ -106,8 +133,6 @@ Build, config, deploy  [L drafts, Q reviews]
     test/asan/memcheck; add `install`, `deploy PI=pi@<host>`, and `soakcheck` (1 h).
     Left: install (must copy ui/web to /usr/local/share/plantmon/web,
     plant-ui's default -w), deploy. (soak + soakcheck added 2026-12-04.)
-[ ] scripts/install.sh: binaries, systemd unit, tmpfiles, sysctl (mqueue). Add the
-    module + overlay + udev rule only if the kernel module stays.
 [ ] config/plantmon.conf: I2C 0x48 / 0x76, GPIO27 / GPIO22, thresholds, paths, relay
     limits, "soon" hours, and the ruled analyzer numbers (W = 12 h, 3 h + 80 % valid,
     N = 24 h, +10-point jump). Today the file is one comment line.
@@ -165,12 +190,13 @@ Everything that can't be done or ticked without a working Pi, moved here unchang
 grouped by the milestone it belongs to.
 
 From M3 (checkpoint demo):
-Hardware bring-up  [L]   (unticked 2026-10-28: the board isn't working yet)
-[ ] Wire the probe -> ADS1115 (0x48), BME280 (0x76) on a 20 cm cable, button on GPIO27;
-    relay on GPIO22 only if kept; LED only if kept. Wire with the power off.
-[ ] Confirm /dev/i2c-1 shows 0x48 + 0x76 (i2cdetect); add the evidence file and the Pi 5
-    driver names from dmesg.
-[ ] T1 reader on the Pi. The code is done and tested off-Pi (2026-10-27): timerfd 1 Hz;
+Hardware bring-up  [L]   (board works since 2026-12-02; sensors are on the Pico)
+[ ] Wire the button on GPIO27 (and the LED on GPIO17; relay on GPIO22 only if kept)
+    on the Pi. Wire with the power off. Probe + BME280 are wired to the Pico (2026-12-02).
+[ ] Evidence file: `ls -l /dev/serial/by-id/`, dmesg lines for the Pico (cdc_acm) and
+    the Pi 5 watchdog driver name, plus a 60 s `plant-sampler -U ... -v` run with a
+    probe dip, breath on the BME280 and a button press.
+[ ] T1 reader on the Pi (I2C path; not wired in the Pico build, kept for reference). The code is done and tested off-Pi (2026-10-27): timerfd 1 Hz;
     ADS1115 single-shot read (0x48) and BME280 read (0x76, ~0.2 Hz) through
     ioctl(I2C_RDWR); poll() the GPIO27 button for edge events. i2c-dev wrapper, ADS1115
     (AIN0 assumed), BME280 (probe, forced read on the next tick, Bosch integer
@@ -183,8 +209,10 @@ Hardware bring-up  [L]   (unticked 2026-10-28: the board isn't working yet)
 
 From M4 (feature freeze):
 [ ] Full pipeline on the Pi with real sensors.
-[ ] Two-point probe calibration (dry/wet) into the calibration table.
-[ ] BME280 temperature offset against a reference thermometer (Pi heat reads 1-3 C high).
+[ ] Two-point probe calibration (dry/wet) into the calibration table, on the Pico's
+    0..4095 scale (README 4a; placeholder 3300/1500 until then).
+[ ] BME280 temperature against a reference thermometer (README 4b). The 2026-12-04
+    bring-up read 40 C at 17.8 % RH.
 [ ] Seal the electronics against water/soil.
 [ ] One accelerated real drying cycle (small pot + fan); record it for replay.
 [ ] LED patterns (kept): drive the pattern table from the analyzer state. OLED is stretch.
@@ -198,8 +226,8 @@ From M4 (feature freeze):
     pushes (SLOW +label, FAST at 4-6 blinks/s, BLIP_10S). To tick: on the Pi only (real
     LED, gpiochip0 or 4, timing by eye).
 [ ] systemd/plantmon.service (starts the supervisor only), plantmon.tmpfiles.conf.
-    Written 2026-11-07 [Q] (systemd/ is under the supervision claim): store + sampler +
-    plant-ui (analyzer line commented until it exists), KillMode=mixed, TimeoutStopSec=30,
+    Written 2026-11-07 [Q] (systemd/ is under the supervision claim): store + analyzer
+    + sampler -U /dev/ttyACM0 + plant-ui (analyzer and -U since 2026-12-04), KillMode=mixed, TimeoutStopSec=30,
     Restart=on-failure after 2 s, root, no network wait, no sandboxing yet. Checked off-Pi
     with systemd-analyze verify (built paths) and systemd-tmpfiles --create (scratch
     path). To tick: installed and run on the Pi (needs install.sh, on hold).

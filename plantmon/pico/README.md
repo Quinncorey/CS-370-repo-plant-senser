@@ -42,9 +42,11 @@ Nothing for 10 s: the Pico waits for the port to be opened, then prints. Close
 minicom/Thonny first: only one program can hold the port.
 
 ## 3. Calibrate the probe on the Pico's scale
-The Pico's soil value is 0..4095 (higher = drier). The README step 4 placeholder
-(20000/10000) is on the old ADS1115 scale; with it, every window is flagged
-`SENSOR_FAULT soil reason=range`. Two-point calibration:
+The Pico's soil value is 0..4095 (higher = drier). A calibration on the old ADS1115
+scale (e.g. 20000/10000) flags every window `SENSOR_FAULT soil reason=range`; the
+README step 4 placeholder (3300/1500) is on the Pico's scale but not measured.
+The full procedure, with 60 s averages read straight from the tty, is the top-level
+README step 4a. The short version:
 
     build/bin/plant-sampler -U /dev/ttyACM0 -c $STATE/plants.db -v
     #   t=... tick=12 soil_raw=3207 soil_v=2.584 seq=12 temp_c=40.13 rh=17.70
@@ -76,7 +78,7 @@ then `PICO_RECOVERED` (the USB port re-enumerates), and the Pico's first line is
 - **Temperature reads high.** The 2026-12-04 bring-up showed T=40 C at 17.8 % RH.
   The BME280 is most likely picking up heat from the Pi, the Pico or a lamp. Move
   it away from the boards and check it against a thermometer before the soak
-  (to_do.txt: BME280 temperature offset).
+  (top-level README step 4b).
 - The sampler's rail check (`AGG_RAIL_HI` 32767) is for the ADS1115. A probe stuck
   at the Pico's 4095 is still caught by the calibrated dry..wet range check.
 - Eval #1 (tick jitter) still measures the Pi's 1 Hz timer. A reading can be up to
