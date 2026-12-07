@@ -22,7 +22,7 @@ in dry air; BME280 40 C at 17.8 % RH, too warm). plantmon.service runs the analy
 and the sampler with -U since 2026-12-04.
 Next, in order: flash the firmware with the watchdog, calibrate (README 4a), fix the
 temperature (README 4b), install + run plantmon on the Pi, 1 h rehearsal, 48 h soak.
-Due date: ________ (fill in; the soak must start ~5 days before it).
+Due date: Wednesday 2026-12-09, 8:00 pm. Demo: Friday 2026-12-11, 12:20 pm.
 Critical path: calibration + temperature -> rehearsal -> 48 h soak -> EVALUATION.md numbers.
 
 Group files:
@@ -33,6 +33,11 @@ Group files:
     2026-12-04: status, wiring table (Pico), step 2, calibration (4a) and temperature
     (4b) updated. Left: wiring photo, mark steps 1, 2, 4a, 4b, 6, 7 as run once they
     are, the Pi 5 watchdog driver name from dmesg.
+[ ] PROBLEM.md: final pass (last edited 2026-11-10).
+[ ] DESIGN.md: final pass. Left: the Pi 5 watchdog driver name from dmesg (mechanism
+    mapping, changelog row 8; the diagram leaves it unnamed), and whatever the soak
+    changes. Analyzer section, changelog row 14 and the redrawn diagram (editable
+    source plantmon-architecture.svg) are in since 2026-12-07.
 [ ] DESIGN.md: final pass; analyzer sections as built (see M5 Documents below). The
     Pico build is in since 2026-12-04 (mechanism text, failure rows, constraints row,
     changelog row 13). Left: plantmon-architecture.png still shows the I2C sensors on the
@@ -171,10 +176,7 @@ Soak and evaluation:
     (soil probe, plant thresholds, test duration, no RTC, Pi heat, no UPS, watering
     detection, optional actuator, pressure).
 
-Documents and process:
-[ ] DESIGN.md: analyzer sections as built (plant-analyzer exists since 2026-12-02; the
-    header of analyzer/plant-analyzer.c and analyzer/model.h describe it). Every other
-    M2 fix is in, changelog rows 1-12.
+Documents and process: see the TPD3 checklist at the top.
 
 
 M6 (Weeks 15-16): DEMO DAY

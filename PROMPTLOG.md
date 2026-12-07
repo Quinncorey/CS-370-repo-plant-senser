@@ -435,3 +435,40 @@
   supervisor case working), and no check was weakened to fix them.
 - Note on the episode type: Claude changed its own diff here; I didn't reject it.
 - Transcript: transcripts/larry/M5/8086ca4e-2f1f-48b6-9465-2d96dadc9d78.jsonl.
+
+## 2026-12-04: Larry's session: soak-readiness review (is the 48 h soak ready, and does it log every sensor?)
+- What I asked: review all the documents and the whole code base, and say whether the
+  48 h soak records everything each sensor gives us, and what is left before it starts.
+- What Claude did: followed the data path end to end (Pico firmware -> plant-sampler -U ->
+  plog -> soak.sh / plog_dump) and ran `make` and `make test` on main (b9b6906, 30/30).
+  It answered with a table of what the soak saves per sensor and what it doesn't.
+- What the review found:
+  - Not saved: the raw 0-4095 soil count. The plog keeps only the calibrated percent,
+    cut off at 0/100 %, so a wrong calibration can't be undone after the soak. The fix
+    (one journal line a minute with the mean raw count) is in the sampler, Quinn's code,
+    so it went to Quinn as a decision (to_do.txt).
+  - The Pico had no watchdog and its I2C calls had no timeout: a hung BME280 bus would
+    freeze the Pico and the Pi would log PICO_LOST for the rest of the soak.
+  - soak.sh missed a dozen fault words the daemons actually write (STORAGE_FAULT,
+    STORAGE_HOLD_FULL, PICO_GAP, PICO_RESTART, SEQ_GAP, ANALYZER_SILENT, ...), so a Pico
+    reboot or skipped lines would never show up in the verdict.
+  - The 40 C bring-up temperature still passes the soak's -10..60 C sanity check, so 48 h
+    of wrong temperatures would read PASS.
+  - The probe-unplug fault README suggested may not be detected on the Pico: an unplugged
+    probe leaves GP26 floating, and the reading can stay inside the calibrated range.
+- What changed (6516e59, my files): a 5 s hardware watchdog and 20 ms I2C timeouts in
+  plant-pico.c (a stuck BME280 now gives `t=- rh=-` lines, soil keeps logging), and
+  soak.sh fails the verdict on STORAGE_FAULT / STORAGE_HOLD_FULL and warns on the rest.
+  Checked with `bash -n` and three made-up journals (clean -> PASS, STORAGE_FAULT -> FAIL,
+  PICO_GAP + PICO_RESTART + ANALYZER_SILENT -> WARN); make test + asan 30/30. The firmware
+  was not compiled (no Pico SDK in the lab): it has to be built and flashed on the Pi.
+  Docs followed in 4856e16 (README 4a/4b, DESIGN Pico rows, EVALUATION, to_do.txt), and
+  6ccaf5c claimed plantmon/pico/.
+- A plan that changed: the injected fault for the soak is no longer simply "unplug the
+  probe". It is tried first in the 1 h rehearsal; if no SENSOR_FAULT soil appears within
+  20 s, the soak uses a Pico USB unplug instead (that always gives PICO_LOST).
+- Caught in Claude's own output: the temperature-averaging command it first gave me
+  (`grep -o 't=[0-9-]*'`) turned missing readings (`t=-`) into 0 C and pulled the average
+  down. Claude caught it while updating the docs and fixed it in README step 4b
+  (`grep -oE 't=-?[0-9]+'`).
+- Transcript: transcripts/larry/M5/f009cac9-4df6-4a83-9625-ee009530ac55.jsonl.
