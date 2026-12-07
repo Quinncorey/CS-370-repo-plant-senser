@@ -1,0 +1,14 @@
+16:02:50.873 ### start
+16:02:50.875 plant-sampler: heartbeat disabled (no PLANTMON_HB_FD)
+16:02:50.876 plant-sampler: CALIBRATION plant=My pot species=pothos channel=0 raw_dry=20000 raw_wet=10000
+16:02:50.877 plant-sampler: RING /ev6-ring created
+16:02:50.877 plant-sampler: SENSOR_FAULT bme280 reason=nack err=Inappropriate ioctl for device
+16:02:50.878 plant-sampler: BUTTON_UNAVAILABLE chip=/nonexistent err=No such file or directory
+16:02:50.879 plant-sampler: started i2c=/dev/null gpiochip=/nonexistent button=unavailable
+16:02:51.878 plant-sampler: ADC_TIMEOUT count=1 err=Inappropriate ioctl for device
+16:02:55.877 plant-sampler: I2C_BUS_STUCK
+16:03:00.877 plant-sampler: I2C_RECOVERY failed
+16:03:10.877 plant-sampler: I2C_RECOVERY failed
+16:03:20.878 plant-sampler: I2C_RECOVERY failed
+16:03:25.939 plant-sampler: exit 0
+16:03:25.942 ### rc=124
