@@ -1,5 +1,5 @@
 plant-senser: project to-do list, sorted by milestone
-(updated 2026-12-04. Rule from 2026-12-02: when an item is done, DELETE it; when part
+(updated 2026-12-04 in Larry's and Quinn's sessions; the two copies merged 2026-12-07. Rule from 2026-12-02: when an item is done, DELETE it; when part
 of one is done, rewrite it to say only what is left. The history is in git.)
 =====================================================================================
 Tags: [Q] Quinn  [L] Larry  [Both] shared  [?] unclaimed in the design doc
@@ -27,9 +27,10 @@ Critical path: calibration + temperature -> rehearsal -> 48 h soak -> EVALUATION
 
 Group files:
 [ ] Repo: source + .git, 40+ worthwhile commits across both partners, NO squash.
-    2026-12-02 (evening): 107 commits on origin/main (Quinn 95, Larry 12). Larry's are
-    transcripts, memos, PROMPTLOG and merges; his 8 analyzer commits are on branch
-    LarryAnalyzer (pushed 2026-12-02, PR to open/merge). His Pi work still needs to land.
+    2026-12-02 (evening): 107 commits on origin/main (Quinn 95, Larry 12). Since then
+    LarryAnalyzer (8 commits) and the Pico work (2026-12-04) are merged; branch
+    LarrySoakFixes is where 30/30 last passed. Left: merge LarrySoakFixes if it isn't
+    yet, then recount per partner on origin/main.
 [ ] README.md: clean Pi -> running system (set up the Pi, attach sensors, build, run).
     2026-12-04: status, wiring table (Pico), step 2, calibration (4a) and temperature
     (4b) updated. Left: wiring photo, mark steps 1, 2, 4a, 4b, 6, 7 as run once they
@@ -38,20 +39,20 @@ Group files:
 [ ] DESIGN.md: final pass; analyzer sections as built (see M5 Documents below). The
     Pico build is in since 2026-12-04 (mechanism text, failure rows, constraints row,
     changelog row 13); the diagram image still shows the I2C sensors.
-[ ] EVALUATION.md, 3-4 pages (today ~2,400 words, mostly "Not yet run"). Needs:
+[ ] EVALUATION.md, 3-4 pages (2026-12-07, after merging Quinn's and Larry's copies:
+    ~3,700 words, every result off-Pi; trim to fit once the Pi numbers are in). Needs:
     [ ] Timing, idle AND loaded (stress-ng on all 4 cores), on the Pi: #1 tick jitter
         (24 h, real sensors) and #7 button -> dashboard (the analyzer pushes an EVENT
         on every press since 2026-12-02).
-    [ ] CPU and RSS per process: idle, and throughout the 48 h soak (pidstat -u -r 10 s).
-        Have: 1 h off-Pi [SYNTH] 2026-11-10 (#9), without the analyzer; rerun with it.
+    [ ] CPU and RSS per process on the Pi: idle, and throughout the 48 h soak
+        (pidstat -u -r 10 s). Off-Pi rerun with the analyzer done 2026-12-04 (#9).
     [ ] One domain-specific metric: forecast accuracy (predicted vs actual time to
         threshold). Needs one real drying cycle. Fallback: replay error (a 26 h made-up
         curve replayed 2026-12-02 gave forecasts within 1 % of the truth, Larry's session).
     [ ] Fault injection, still to add: #5 watchdog (Pi), #4 at 10x per daemon, real
         sensor unplugs (#6) and power pulls (#3) on the Pi.
-    [ ] Mechanism comparisons: D (plog vs SQLite/plain write, fsync cost) and E
-        (supervisor + hw watchdog vs systemd Restart= alone); polling vs interrupt for
-        the ADS1115 (ALERT/RDY not wired) and GPIO edge events vs polling the button.
+    [ ] Mechanism D on the Pi's microSD: rerun eval/2026-12-04-mechD/run.sh, and
+        bench_plog -D mmcblk0 on an idle Pi for sectors written (flash wear).
     [ ] Evaluation limitations (section exists; update after the soak).
 [ ] Proof of the 48 h soak: raw timestamped logs covering 48 h (or a timelapse).
     Run on the Pi, real sensors, one injected fault. Leave margin to run it twice:
@@ -105,7 +106,6 @@ Quinn, doable now off-Pi:
     eval #10 has no raw values from the soak. Option: one journal line a minute with the
     window's mean raw count (no record format change). Or accept and say so in
     EVALUATION.md. Decide before the soak.
-[ ] EVALUATION.md: mechanism comparisons.
 [ ] Review one of Larry's episodes (analyzer or sensor bring-up) once it exists.
 [ ] Drop the TODO(Larry) comment in replayer() (LarryAnalyzer is merged; the analyzer
     and -U are in plantmon.service since 2026-12-04, Quinn's OK). Answer (Larry, 2026-12-02): keep
@@ -132,17 +132,19 @@ Build, config, deploy  [L drafts, Q reviews]
     test/asan/memcheck; add `install`, `deploy PI=pi@<host>`, and `soakcheck` (1 h).
     Left: install (must copy ui/web to /usr/local/share/plantmon/web,
     plant-ui's default -w), deploy. (soak + soakcheck added 2026-12-04.)
+[ ] scripts/install.sh: binaries, systemd unit, tmpfiles, sysctl (mqueue). Add the
+    module + overlay + udev rule only if the kernel module stays. (Kept from Quinn's
+    copy; Larry's dropped it, but plantmon.service still waits on it. Delete if
+    `make install` replaces it.)
 [ ] config/plantmon.conf: I2C 0x48 / 0x76, GPIO27 / GPIO22, thresholds, paths, relay
     limits, "soon" hours, and the ruled analyzer numbers (W = 12 h, 3 h + 80 % valid,
     N = 24 h, +10-point jump). Today the file is one comment line.
 [ ] Mark each command "real" in CLAUDE.md once it exists.
 
 Integration:
-[ ] Full pipeline under the supervisor in -S mode on the lab machine, 1 h, with the REAL
-    analyzer (1 h runs with fake_analyzer passed 2026-11-07 / 11-19; see EVALUATION.md;
-    the real analyzer has only had short runs: 26 h replay at ~650x, 2026-12-02).
-    Known: lines from different daemons can interleave on the shared stderr.
 [ ] make soakcheck (1 h) on the Pi. Target exists (2026-12-04, dry-run off-Pi only).
+    The 1 h off-Pi pipeline with the real analyzer passed 2026-12-04 (EVALUATION.md #2).
+    Known: lines from different daemons can interleave on the shared stderr.
     Supervisor -c splits on spaces: a checkout under a path with a space (e.g.
     "term project") breaks hand runs; the installed /usr/local/bin paths are fine.
 
