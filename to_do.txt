@@ -1,5 +1,5 @@
 plant-senser: project to-do list, sorted by milestone
-(updated 2026-12-04 in Larry's and Quinn's sessions; the two copies merged 2026-12-07. Rule from 2026-12-02: when an item is done, DELETE it; when part
+(updated 2026-12-07 in Quinn's session, after merging Larry's and Quinn's copies. Rule from 2026-12-02: when an item is done, DELETE it; when part
 of one is done, rewrite it to say only what is left. The history is in git.)
 =====================================================================================
 Tags: [Q] Quinn  [L] Larry  [Both] shared  [?] unclaimed in the design doc
@@ -10,8 +10,8 @@ every milestone M1-M5.
 
 TPD3: FINAL SUBMISSION CHECKLIST  (added 2026-12-02, from the TPD3 handout)
 ---------------------------------------------------------------------------
-Status as of 2026-12-04: off-Pi work is green (30/30 test + asan, 2026-12-04, branch
-LarrySoakFixes).
+Status as of 2026-12-07: off-Pi work is green (30/30 test + asan, 2026-12-04, branch
+LarrySoakFixes, merged as PR #41). No evaluation number has come from the Pi yet.
 Size 2026-12-02 (git-tracked, raw lines incl. comments/blanks): C 15,552 (.c 14,423 +
 .h 1,129) = product 7,553 + tests 7,999; plus web 200, Makefile 272, scripts 131,
 SQL 70. Analyzer: built 2026-12-02 (A1-A6, branch LarryAnalyzer, 8 commits).
@@ -26,11 +26,9 @@ Due date: Wednesday 2026-12-09, 8:00 pm. Demo: Friday 2026-12-11, 12:20 pm.
 Critical path: calibration + temperature -> rehearsal -> 48 h soak -> EVALUATION.md numbers.
 
 Group files:
-[ ] Repo: source + .git, 40+ worthwhile commits across both partners, NO squash.
-    2026-12-02 (evening): 107 commits on origin/main (Quinn 95, Larry 12). Since then
-    LarryAnalyzer (8 commits) and the Pico work (2026-12-04) are merged; branch
-    LarrySoakFixes is where 30/30 last passed. Left: merge LarrySoakFixes if it isn't
-    yet, then recount per partner on origin/main.
+[ ] Repo: keep it unsquashed through submission (no squash merges). Count 2026-12-07:
+    150 commits on origin/main, non-merge Quinn 74 (as "Quinn Corey" + "Quinncorey"),
+    Larry 31.
 [ ] README.md: clean Pi -> running system (set up the Pi, attach sensors, build, run).
     2026-12-04: status, wiring table (Pico), step 2, calibration (4a) and temperature
     (4b) updated. Left: wiring photo, mark steps 1, 2, 4a, 4b, 6, 7 as run once they
@@ -40,16 +38,27 @@ Group files:
     mapping, changelog row 8; the diagram leaves it unnamed), and whatever the soak
     changes. Analyzer section, changelog row 14 and the redrawn diagram (editable
     source plantmon-architecture.svg) are in since 2026-12-07.
+[ ] DESIGN.md: final pass; analyzer sections as built (see M5 Documents below). The
+    Pico build is in since 2026-12-04 (mechanism text, failure rows, constraints row,
+    changelog row 13). Left: plantmon-architecture.png still shows the I2C sensors on the
+    Pi; the Pi 5 watchdog driver name (bcm2835_wdt is Pi 4-era) from Larry's dmesg.
 [ ] EVALUATION.md, 3-4 pages (2026-12-07, after merging Quinn's and Larry's copies:
     ~3,700 words, every result off-Pi; trim to fit once the Pi numbers are in). Needs:
+    [ ] Commit the four evidence logs .gitignore's *.log hides (they need `git add -f`):
+        eval/2026-12-04-pipeline1h/run.log, eval/2026-12-02-fault/eval4-recovery.log,
+        eval6-fakebus.log, eval3-crashsim.log (the last three restored 2026-12-07 from
+        session f5de7a0d's scratchpad; they match the excerpts in EVALUATION.md).
+    [ ] Evidence not in the repo (EVALUATION.md says so): ask Larry for the soak dry
+        run's FAIL output (RESTART 19 ms after the note) and the 26 h replay's files.
     [ ] Timing, idle AND loaded (stress-ng on all 4 cores), on the Pi: #1 tick jitter
         (24 h, real sensors) and #7 button -> dashboard (the analyzer pushes an EVENT
         on every press since 2026-12-02).
     [ ] CPU and RSS per process on the Pi: idle, and throughout the 48 h soak
         (pidstat -u -r 10 s). Off-Pi rerun with the analyzer done 2026-12-04 (#9).
     [ ] One domain-specific metric: forecast accuracy (predicted vs actual time to
-        threshold). Needs one real drying cycle. Fallback: replay error (a 26 h made-up
-        curve replayed 2026-12-02 gave forecasts within 1 % of the truth, Larry's session).
+        threshold). Needs one real drying cycle. Fallback: replay error, scored over a
+        whole replay from the MODEL lines (so far only two end-of-run plantctl spot checks
+        from Larry's 2026-12-02 26 h replay: ~46 h vs 45.7 h, ~26 h vs 25.7 h).
     [ ] Fault injection, still to add: #5 watchdog (Pi), #4 at 10x per daemon, real
         sensor unplugs (#6) and power pulls (#3) on the Pi.
     [ ] Mechanism D on the Pi's microSD: rerun eval/2026-12-04-mechD/run.sh, and
@@ -68,21 +77,29 @@ Per-partner files (Quinn AND Larry, each):
 [ ] PROMPTLOG.md, 6-10 annotated episodes, including:
     one review of the partner's work / one rejected or modified diff / one debugging
     session using hardware feedback / one revised plan.
-    Quinn: 7 episodes (audited 2026-12-02). Have: modified diff (10-26, 10-28) and
-      revised plan (10-28). Missing: (1) a review of Larry's work: review his
-      sensor-debug transcript (e57d5f7) or his analyzer; (2) a hardware episode
-      where Larry's real output (dmesg, i2cdetect) drove a fix, or join him at the
-      Pi. Also: the 11-11..14 entry still says "Commit: pending"; fill in the hash.
+    Quinn: 8 episodes (audited 2026-12-07). Have: modified diff (10-26, 10-28), revised
+      plan (10-28), review of Larry's work (12-02, his Pi 5 / option B entry). Missing:
+      a hardware episode (the empty placeholder was deleted 2026-12-07; Quinn's plan:
+      do one at the Pi with Larry). Candidates with real evidence already in hand:
+      (1) AGG_RAIL_HI (agg.h:24) is still 32767, the ADS1115 full scale; the Pico's ADC
+      tops out at 4095, so in the -U build a probe at the rail never trips the rail
+      check (found in the 12-02 hostile review of option B, session 7795edfa, from
+      Larry's Pico capture; never fixed). (2) The misleading I2C_BUS_STUCK log
+      (plant-sampler.c bus_down(), Larry's 12-02 pinctrl showed SDA/SCL both high);
+      the 12-02 review promised the fix, never made.
     Larry: 6 episodes (2026-12-02; the 2026-12-04 soak-readiness review isn't logged yet). Have: review of Quinn's work (12-02, three episodes),
       hardware feedback (12-02 Pi 5 first run: i2cdetect, pinctrl), revised plan (12-02,
       option B). Missing: a rejected or modified diff. Candidates from the 2026-12-02
       analyzer session: the button test that passed with the button EVENT removed (caught
       by a mutant), or the revised plan (one poll loop instead of T1-T4 + mutex).
-[ ] REFLECTION, one page each: each partner writes their own (REFLECTION-quinn.md,
-    REFLECTION-larry.md is a stub).
+[ ] REFLECTION, one page each, each partner in their own words. Both still blank
+    (2026-12-07): REFLECTION-quinn.md has only the prompts + Claude's "notes to write
+    from" (out of date: says the analyzer isn't built and the Pi reads both sensors;
+    delete the notes block before submission); REFLECTION-larry.md is a stub.
 [ ] .jsonl transcripts copied out: any later Pi sessions (M4 Pi sessions, the M5 review,
-    the analyzer and 2026-12-04 Pico/soak sessions are in). Quinn: recopy
-    c39a06c2 at the end of this session, and copy any later sessions.
+    the analyzer and 2026-12-04 Pico/soak sessions are in). Quinn: copy the
+    2026-12-07 status session and any later ones into transcripts/quinn/M5/ (recopy
+    c39a06c2 only if that session was continued).
 
 Larry (needs doing by Larry; Quinn can't on the board):
 [ ] Build and flash the Pico firmware with the watchdog + I2C timeouts (6516e59; it has
@@ -107,7 +124,6 @@ Quinn, doable now off-Pi:
     eval #10 has no raw values from the soak. Option: one journal line a minute with the
     window's mean raw count (no record format change). Or accept and say so in
     EVALUATION.md. Decide before the soak.
-[ ] Review one of Larry's episodes (analyzer or sensor bring-up) once it exists.
 [ ] Drop the TODO(Larry) comment in replayer() (LarryAnalyzer is merged; the analyzer
     and -U are in plantmon.service since 2026-12-04, Quinn's OK). Answer (Larry, 2026-12-02): keep
     recording time. The analyzer only compares mono_s between records (rates); data age
@@ -133,10 +149,9 @@ Build, config, deploy  [L drafts, Q reviews]
     test/asan/memcheck; add `install`, `deploy PI=pi@<host>`, and `soakcheck` (1 h).
     Left: install (must copy ui/web to /usr/local/share/plantmon/web,
     plant-ui's default -w), deploy. (soak + soakcheck added 2026-12-04.)
-[ ] scripts/install.sh: binaries, systemd unit, tmpfiles, sysctl (mqueue). Add the
-    module + overlay + udev rule only if the kernel module stays. (Kept from Quinn's
-    copy; Larry's dropped it, but plantmon.service still waits on it. Delete if
-    `make install` replaces it.)
+[ ] scripts/install.sh: written by Larry (daemons, web page, plantmon.service +
+    tmpfiles, plants.db if missing, soak recorder; README step 6). Left: run it on the
+    Pi. (No sysctl needed: system/90-plantmon-mqueue.conf is empty on purpose.)
 [ ] config/plantmon.conf: I2C 0x48 / 0x76, GPIO27 / GPIO22, thresholds, paths, relay
     limits, "soon" hours, and the ruled analyzer numbers (W = 12 h, 3 h + 80 % valid,
     N = 24 h, +10-point jump). Today the file is one comment line.
@@ -175,9 +190,14 @@ FOR QUINN: proto.h + plant-ui  (Larry's proto.h decisions, 2026-12-02; proto.h i
 ------------------------------  cross-boundary contract, so Quinn reviews)
 [ ] Quinn reviews the proto.h comment in 8a2d37e (LarryAnalyzer): EVENT is also pushed on
     a button press, even when the state doesn't change (Larry's decision, for eval #7).
+    Found 2026-12-07: proto.h line 42 says "state change or button", but the enum
+    comment at line 76 (PM_PUSH_EVENT) still says only "state changed". Raise in the
+    review (proto.h is a contract: Larry's edit, both review).
 [ ] Quinn's OK on Larry's pick (PROMPTLOG 2026-12-02 review): after silence the UI stays
     SILENT until a PERIODIC or EVENT push arrives; a reconnect SNAPSHOT doesn't clear it
-    (a hung model pass can't look "recovered"). Left: proto.h comment + plant-ui change.
+    (a hung model pass can't look "recovered"). Quinn's 11-08 lean was (a), the SNAPSHOT
+    reports staleness honestly. Left: the OK, then the proto.h comment + plant-ui change
+    (today plant-ui clears silent on ANY push, SNAPSHOT included). Decide before the soak.
 
 
 BLOCKED ON THE PI  (gathered 2026-11-08; Larry has the board, which isn't working yet)
@@ -229,7 +249,7 @@ From M4 (feature freeze):
     + sampler -U /dev/ttyACM0 + plant-ui (analyzer and -U since 2026-12-04), KillMode=mixed, TimeoutStopSec=30,
     Restart=on-failure after 2 s, root, no network wait, no sandboxing yet. Checked off-Pi
     with systemd-analyze verify (built paths) and systemd-tmpfiles --create (scratch
-    path). To tick: installed and run on the Pi (needs install.sh, on hold).
+    path). To tick: installed (scripts/install.sh) and run on the Pi.
 ON-PI CHECKLIST FOR LARRY  (written 2026-11-05 by Quinn's session; nothing here has run
 on the board yet). CLAUDE.md: paste the real output (dmesg, gpioinfo, logs) into the
 PROMPTLOG hardware episode; no fixes from a verbal description. Run from plantmon/

@@ -1,7 +1,8 @@
 # plant-senser: the problem
 
-Final version (2026-11-10). It replaces the two M1 memos (memo-quinn.txt,
-memo-larry.txt), which are kept unchanged as the M1 record.
+Final version (2026-11-10; updated 2026-12-07 for the Pico 2 W sensor path and the
+relay decision). It replaces the two M1 memos (memo-quinn.txt, memo-larry.txt), which
+are kept unchanged as the M1 record.
 
 ## The users
 Two real households, as examples of one kind of user: someone who keeps plants
@@ -38,6 +39,13 @@ rate, this pot reaches its plant's threshold in about 30 hours." The
 threshold comes from a small hand-built table of species (a succulent wants to
 dry out, a fern doesn't).
 
+Both sensors are wired to a Raspberry Pi Pico 2 W, which reads them once a
+second and sends one line over USB to the Raspberry Pi 5. The Pi does
+everything else: storage, the forecast, the dashboard, the LED and the button.
+(Decided 2026-12-02: the sensors answered on the Pico but not on the Pi's own
+I2C bus, and this way needs no extra ADC chip. The Pico's WiFi is never
+started.)
+
 ## What the device does
 - One device watches one pot. Kiara's 20+ plants would need one each.
 - It tells the owner when the pot will need water and why: a status LED on
@@ -50,7 +58,7 @@ dry out, a fern doesn't).
   never corrupts it, and a hung or crashed process is restarted automatically,
   with a hardware watchdog behind the supervisor.
 - A button ("I watered it") marks a watering. An automatic pump (relay) is
-  optional and may be dropped; the core of the project is the reminder.
+  out of scope (decided 2026-12-02); the core of the project is the reminder.
 
 ## What we claim, and what we don't
 - Moisture is reported as a percent of **this pot's calibrated dry-to-wet
@@ -68,5 +76,5 @@ dry out, a fern doesn't).
   ("probe fault"), never as a plausible reading.
 
 ## Where the details are
-DESIGN.md (architecture, failure table, evaluation plan) and EVALUATION.md
-(results so far).
+DESIGN.md (architecture, failure table, evaluation plan), EVALUATION.md
+(results so far) and README.md (how to build, install and run it).

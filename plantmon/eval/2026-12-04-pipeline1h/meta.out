@@ -1,0 +1,5 @@
+HEAD d53e011  start 2026-12-04T15:02:19-07:00  dur 3600s
+supervisor pid 2280844
+children 2280846,2280847,2280848,2280849
+supervisor exit 0
+end 2026-12-04T16:02:29-07:00

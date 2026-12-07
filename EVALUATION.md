@@ -8,7 +8,9 @@ Updated 2026-12-04 (Quinn's session): 1 h pipeline with the real analyzer (#2, #
 mechanism comparisons D and E; polling vs interrupt; I2C_BUS_STUCK naming.
 Updated 2026-12-04 (Larry's session): sensors on the Pico 2 W; soak checks; what the
 soak records per sensor; #6, #7, #10 and limitations brought up to date.
-Updated 2026-12-07: the two 2026-12-04 versions merged into this one.
+Updated 2026-12-07: the two 2026-12-04 versions merged into this one. Later the same day
+(Quinn's session): every number checked against the raw output; the replay-accuracy,
+soak FAIL-run and UI-latency claims reworded to what the evidence shows.
 
 Status: nothing in this file has been measured on the Raspberry Pi yet. Both sensors
 work on the Pico 2 W since 2026-12-02 (Larry), and the Pi has read them through
@@ -33,7 +35,7 @@ stand-ins; [REPLAY] = recorded data replayed; no label = real sensors on the Pi.
 | 4 | Process recovery (kill -9 / SIGSTOP, 10x each) | Restart within 6 s; 0 records lost (sampler, store) | Off-Pi only | test_supervisor [FAKE] at real timing; real daemons once each 2026-12-02 [SYNTH + FAKE]: kill -9 → respawn in **4-8 ms**, SIGSTOP → **5.02 s**, 0 sequence jumps, 0 gap records (see Fault injection). 10x per daemon, and on the Pi, pending |
 | 5 | Watchdog recovery (SIGSTOP supervisor, 5x) | Reset within 15-17 s; logging within 90 s | Not yet run | Needs /dev/watchdog on the Pi (to_do.txt checklist A) |
 | 6 | Sensor fault detection (5 unplugs each) | Fault logged within 20 s; other sensor keeps logging | Off-Pi only | I2C path, fake bus 2026-12-02: BME280 fault at 4 ms, ADC at 1.0 s, I2C_BUS_STUCK at 5 s (see Fault injection). Pico path: test_pico covers the line parser; test_sampler `t=- rh=-` → SENSOR_FAULT bme280 reason=pico_missing [fake tty]. Real unplugs mid-run, and the other sensor logging on, pending. On the Pico an unplugged probe leaves the ADC pin floating and may not be flagged at all: tried first in the 1 h soak rehearsal |
-| 7 | Event latency (20 presses) | p95 under 2 s, GPIO timestamp_ns → dashboard | Off-Pi only | 1 h run as #2: 6 synthetic presses, press → EVENT at a dashboard client: **median 590 ms, max 981 ms**. The 0.2-1.0 s spread is the store draining the ring once a second. Weak: 6 presses not 20, and timed from the sampler, not the kernel's GPIO timestamp. The analyzer pushes an EVENT on every press since 2026-12-02 (test_analyzer); plant-ui adds 0 ms measured push latency (UDS push → SSE, 2026-11-05 [FAKE]). 20 real presses need the button wired on the Pi |
+| 7 | Event latency (20 presses) | p95 under 2 s, GPIO timestamp_ns → dashboard | Off-Pi only | 1 h run as #2: 6 synthetic presses, press → EVENT at a dashboard client: **median 590 ms, max 981 ms**. The 0.2-1.0 s spread is the store draining the ring once a second. Weak: 6 presses not 20, and timed from the sampler, not the kernel's GPIO timestamp. The analyzer pushes an EVENT on every press since 2026-12-02 (test_analyzer); plant-ui added under 1 ms (0 ms at ms resolution) from UDS push to SSE, 2026-11-05 [FAKE]; that run's raw output is not in the repo. 20 real presses need the button wired on the Pi |
 | 8 | Storage growth (7 days) | ≤ 350 KB/day | Off-Pi only | bench_plog -K 2026-11-08 [SYNTH]: 8640 records = 276,480 B = **276.5 KB/day**, exactly the estimate. Real 7-day plog size pending |
 | 9 | Resource use (pidstat, 24 h) | Total CPU < 5%; total memory < 50 MB | Off-Pi only | 1 h run as #2, all five processes: **0.35 % of one core** (worst 10 s: 0.7 %), **12.0 MB** RSS, flat fds and memory. An x86 core isn't a Pi 5 core; 24 h on the Pi pending |
 | 10 | Sensor accuracy | BME280 ± 1 °C at 3 temperatures; probe repeatable ± 3% of range | Not yet run | Bring-up 2026-12-04 read 40 °C at 17.8 % RH: the BME280 is being warmed by something near it. Method: README steps 4a (probe, 60 s dry and wet averages from the Pico's raw lines) and 4b (thermometer beside the BME280, after moving it away from the boards) |
@@ -42,8 +44,12 @@ Forecast accuracy (predicted vs actual time to threshold) is our domain-specific
 but not a numbered target in DESIGN.md. The analyzer exists (2026-12-02) and logs one
 MODEL line a minute (soil, rate, time to threshold), which the soak records in
 `journal.log`. It still needs a real drying cycle; the scoring method is Larry's to
-decide (to_do.txt, Analyzer). Fallback: replay error (a 26 h made-up curve replayed
-2026-12-02 through the real analyzer gave forecasts within 1 % of the truth [REPLAY]).
+decide (to_do.txt, Analyzer). Fallback: replay error. So far only two spot checks
+[REPLAY], 2026-12-02 (Larry's session): at the end of a 26 h made-up curve replayed
+through the real analyzer, `plantctl` showed ~46 h to threshold where the curve's true
+value was 45.7 h (pothos), and ~26 h vs 25.7 h after switching to fern (1.2 % off).
+`plantctl` rounds to whole hours, and the run's files are not in the repo. A scored
+replay (MODEL lines vs the known curve over the whole run) is still to do.
 
 ## Sampling jitter, idle vs loaded (off-Pi) [SYNTH]
 
@@ -236,7 +242,8 @@ Dry run 2026-12-04, lab machine (beijing), [SYNTH], supervisor -W + store + samp
 following the stamped stderr file (`-L`) since there's no systemd unit off-Pi:
 150 s run: 15 aggregates, 0 jumps, 0 RESTART, verdict PASS. Second run with a
 `kill -9` of the sampler after a `note`: the RESTART line is 19 ms after the note and
-the verdict reads FAIL as designed.
+the verdict reads FAIL as designed. (Both runs from Larry's session; the PASS run's
+output is in transcripts/larry/M5/, the FAIL run's raw output is not in the repo yet.)
 
 ## Limitations: closing the loop on the constraints table
 
@@ -248,7 +255,7 @@ after the soak.
 |---|---|---|---|---|
 | Soil probe (capacitive, not volumetric) | "Percent of this pot's calibrated range"; no comparing pots | #10 (repeatability, 5 dips each); #6 (probe fault) | Pending | The probe now reads through the Pico's 12-bit ADC (option B), not the ADS1115, and the two-point dry/wet calibration hasn't been done on that 0-4095 scale, so no percent reading exists yet from the real probe (dry air reads ~3200). The log keeps only the calibrated percent, not the raw count, so a wrong calibration can't be corrected afterwards. Soil-temperature drift isn't measured or corrected |
 | Plant thresholds (hand-built, coarse) | "Within the species' recommended band", not optimal for plant health | Not testable by a measurement; species_seed.sql is the evidence | Table exists (10 species; ~15 planned) | Whether the bands suit a real plant. Only a long run with a real user (The Reach, optional) would show it |
-| Test duration (days per drying cycle) | One accelerated real cycle (small pot, fan) plus replay up to 1000×, every replayed result labeled | Forecast accuracy, predicted vs actual | Replay built 2026-11-14 [REPLAY]: `plant-sampler -R <csv> -x 1..1000`; the speed is set by free ring slots, so the ceiling is about 640× (688× measured on damascus at `-x 1000`); no record is dropped and `REPLAY_DONE` logs the speed reached. test_replay in make test. A 26 h made-up curve replayed at ~650× through the real analyzer gave forecasts within 1 % of the truth [REPLAY]. Pending: the recorded real cycle | No real recording replayed yet; a fan-dried small pot may not predict a 5-10 day pot. Replayed records keep their recording time (`mono_s`); the analyzer only compares `mono_s` between records (Larry, 2026-12-02) |
+| Test duration (days per drying cycle) | One accelerated real cycle (small pot, fan) plus replay up to 1000×, every replayed result labeled | Forecast accuracy, predicted vs actual | Replay built 2026-11-14 [REPLAY]: `plant-sampler -R <csv> -x 1..1000`; the speed is set by free ring slots, so the ceiling is about 640× (688× measured on damascus at `-x 1000`); no record is dropped and `REPLAY_DONE` logs the speed reached. test_replay in make test. A 26 h made-up curve replayed at ~650× through the real analyzer: two end-of-run spot checks, ~46 h vs a true 45.7 h and ~26 h vs 25.7 h (`plantctl` rounds to hours) [REPLAY]; not yet scored over the whole run. Pending: the recorded real cycle | No real recording replayed yet; a fan-dried small pot may not predict a 5-10 day pot. Replayed records keep their recording time (`mono_s`); the analyzer only compares `mono_s` between records (Larry, 2026-12-02) |
 | Timekeeping (no RTC) | Monotonic time + boot counter; wall time from CLOCK_SYNCED markers; records ordered by sequence number | #3 (power cuts reboot without network time); test_store_clock [SYNTH] | Off-Pi: test_store_clock passes | A boot with no network: how long records stay without wall time, and how the report presents them |
 | Temperature accuracy (heat from the boards) | BME280 on a 20 cm cable; offset measured against a reference thermometer | #10 (± 1 °C at 3 temperatures) | Pending. Bring-up 2026-12-04 read 40 °C at 17.8 % RH, well above the room | Until it is moved and checked against a thermometer (README 4b), every temperature we report is uncorrected; the soak's -10..60 °C check would not catch 40 °C |
 | Power (no UPS) | ≤ 60 s lost per outage, never a corrupt log (mechanism D) | #3 (20 random power pulls) | Off-Pi: crashsim, process kills only | Real page-cache loss and microSD behavior on a power cut |
