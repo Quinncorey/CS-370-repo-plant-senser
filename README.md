@@ -31,6 +31,22 @@ Why it exists: PROBLEM.md. How it works: DESIGN.md. Results: EVALUATION.md.
 Marks: **[lab]** = checked on the CS lab machine on the date shown.
 **[Pi: not yet run]** = written from the design, never checked on the board.
 
+## 0. From a blank Pi to a running monitor: the order  [Pi: not yet run end to end]
+Put Raspberry Pi OS (64-bit) on the microSD with Raspberry Pi Imager, boot the Pi and
+log in (screen and keyboard, or SSH). Then follow the steps below in this order, which
+is not quite their numbering:
+
+1. Wire the parts with the power off (step 1).
+2. Prepare the Pi and get the code (step 2).
+3. Build and test (step 3).
+4. Build and flash the Pico firmware (`plantmon/pico/README.md`, steps 1 and 2).
+5. Install, but don't start it yet (step 6, first command only).
+6. Add your plant (step 4: only the `INSERT` lines; the install already made
+   plants.db), calibrate the probe (4a) and check the temperature (4b).
+7. Start it and turn on start-at-boot: `sudo systemctl enable --now plantmon`
+   (step 6). From then on it starts by itself whenever the Pi boots.
+8. Use it (step 7).
+
 ## 1. Parts and wiring  [Pi: sensors wired to the Pico 2026-12-02; button/LED not yet]
 Wire with the power off. The sensors go to the Pico 2 W (`plantmon/pico/README.md`);
 the button and LED stay on the Pi.
@@ -52,11 +68,26 @@ Seal the electronics against water and soil.
 ## 2. Prepare the Pi  [Pi: not yet run]
 On Raspberry Pi OS (64-bit):
 
-    sudo raspi-config nonint do_i2c 0      # enable I2C, then reboot
-    sudo apt install build-essential clang valgrind sqlite3 libsqlite3-dev \
+    sudo apt install git build-essential clang valgrind sqlite3 libsqlite3-dev \
                      i2c-tools gpiod
+    git clone https://github.com/Quinncorey/CS-370-repo-plant-senser.git
+    cd CS-370-repo-plant-senser/plantmon     # every command below runs from here
     gpioinfo              # note which gpiochip has line 17 and 27 (0 or 4)
     ls -l /dev/serial/by-id/   # the Pico's stable device name (use it in place of ttyACM0)
+
+Clone into a path without spaces: the supervisor splits its `-c` commands on spaces.
+`sudo raspi-config nonint do_i2c 0` (enable I2C) is only needed for the old I2C
+wiring (`-I`, sensors on the Pi's bus); this build doesn't use it.
+
+The Pico firmware needs the Pico SDK, once per Pi **[Pi: not yet run]** (Larry's Pi
+already has it; `echo $PICO_SDK_PATH` shows where):
+
+    sudo apt install cmake gcc-arm-none-eabi libnewlib-arm-none-eabi libusb-1.0-0-dev pkg-config
+    git clone https://github.com/raspberrypi/pico-sdk.git ~/pico/pico-sdk
+    git -C ~/pico/pico-sdk submodule update --init
+    echo 'export PICO_SDK_PATH=~/pico/pico-sdk' >> ~/.bashrc && . ~/.bashrc
+
+Then build and flash it: `plantmon/pico/README.md` steps 1 and 2.
 
 `i2cdetect -y 1` shows nothing on this build: the sensors are on the Pico, not on
 the Pi's bus. Larry's Pi 5 has lines 17 and 27 on gpiochip0 (54 lines).
@@ -233,7 +264,10 @@ Result, 1 h on the lab machine (HEAD a0fa0f3):
 The one unlabeled record is the store's BOOT event: the store really started.
 
 ## 6. Install on the Pi  [Pi: not yet run]
-`make install` doesn't exist yet. From `plantmon/`, after steps 3 and 4:
+`make install` doesn't exist yet. From `plantmon/`, after step 3. On a first install,
+run only `install.sh` first, then add your plant and calibrate (steps 4 and 4a) before
+`enable --now`: the sampler won't start without a calibration row, and the supervisor
+would keep restarting it.
 
     sudo scripts/install.sh                 # rerun after every rebuild
     sudo systemctl enable --now plantmon    # or restart, if it was already running
@@ -256,13 +290,26 @@ cable unplugged. A stop (`systemctl stop plantmon`) is clean and must not reset 
 
 ## 7. Use it  [Pi: not yet run]
 - Dashboard: http://<pi address>:8080/ from a device on the same home
-  network. Other addresses are refused and logged `HTTP_REJECT`.
+  network (`hostname -I` on the Pi shows its address). Other addresses are refused
+  and logged `HTTP_REJECT`. The page updates live and shows the plant and species,
+  the state and why (e.g. water soon), the forecast (time until it needs water),
+  the latest soil %, drying rate, temperature and humidity, any sensor or storage
+  fault, and how old the data is.
 - `plantctl`: one line of status in the terminal on the Pi.
 - LED: a 50 ms blip every 10 s = fine (dark never means fine); 1 s on / 1 s
   off = water soon; solid = water now; double blip every 3 s = check the
   dashboard; fast 5 Hz blink = a sensor or storage fault, or the analyzer has
   gone quiet; three quick blips every 30 s on top = synthesized or replayed data.
 - Button: press once after watering.
+- Change the plant or its species (species names: step 4):
+
+      sudo sqlite3 /var/lib/plantmon/plants.db "UPDATE plant SET name='Kitchen fern',
+        species_id=(SELECT id FROM species WHERE name='fern') WHERE channel=0;"
+      sudo pkill -HUP -x plant-analyzer     # reloads plants.db; journal: PROFILE_RELOADED
+
+  The SQL is checked against data/schema.sql [lab: 2026-12-07]; the reload on SIGHUP
+  is covered by test_analyzer. A new probe needs a new calibration (4a).
+- Logs: `journalctl -u plantmon -f` (every daemon's lines, with their fault words).
 
 ## 8. 48 h soak  [lab dry run: 2026-12-04, SYNTH; Pi: not yet run]
 `soak/soak.sh` (installed as `plantmon-soak`) watches the installed `plantmon.service`
