@@ -1,0 +1,235 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- plantmon architecture, as built (redrawn 2026-12-07 from the code; replaces the M2 image).
+     Edit this file, then: rsvg-convert -w 2800 plantmon-architecture.svg -o plantmon-architecture.png -->
+<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="1600" viewBox="0 0 2400 1600">
+  <defs>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2e7d5b"/></marker>
+    <marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c98a1b"/></marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c62828"/></marker>
+    <marker id="ay" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a9096"/></marker>
+    <style>
+      text { font-family: "Inter", "DejaVu Sans", "Liberation Sans", sans-serif; fill: #24292e; }
+      .mono { font-family: "DejaVu Sans Mono", "Liberation Mono", monospace; }
+      .ttl { font-size: 30px; font-weight: bold; }
+      .sub { font-size: 19px; fill: #5f6b75; }
+      .row { font-size: 19px; }
+      .lbl { font-size: 17px; }
+      .g { fill: #2e7d5b; } .a { fill: #b07612; } .r { fill: #c62828; } .y { fill: #5f6b75; }
+      .proc { fill: #eef6f1; stroke: #2e7d5b; stroke-width: 3; }
+      .sup  { fill: #fdecec; stroke: #c62828; stroke-width: 3; }
+      .rowb { fill: #ffffff; stroke: #cfd8d3; stroke-width: 1.5; }
+      .kern { fill: #3a3f44; stroke: #555b61; stroke-width: 1.5; }
+      .kt { font-size: 26px; font-weight: bold; fill: #f2f2f2; }
+      .kl { font-size: 19px; fill: #c3c8cc; }
+      .hw { fill: #f3f4f5; stroke: #9aa0a6; stroke-width: 2.5; }
+      .ext { fill: #ffffff; stroke: #9aa0a6; stroke-width: 2; stroke-dasharray: 10 7; }
+      .hwt { font-size: 24px; font-weight: bold; }
+      .hws { font-size: 17px; fill: #5f6b75; }
+      .fg { stroke: #2e7d5b; stroke-width: 3; fill: none; }
+      .fa { stroke: #c98a1b; stroke-width: 2.5; fill: none; stroke-dasharray: 9 6; }
+      .fr { stroke: #c62828; stroke-width: 2.5; fill: none; stroke-dasharray: 9 6; }
+      .fy { stroke: #8a9096; stroke-width: 2.5; fill: none; }
+    </style>
+  </defs>
+
+  <rect width="2400" height="1600" fill="#ffffff"/>
+
+  <!-- external: plants.db and the user -->
+  <rect class="ext" x="1270" y="30" width="465" height="70" rx="14"/>
+  <text x="1502" y="74" text-anchor="middle" style="font-size:21px">plants.db · species + calibration (SQLite)</text>
+  <rect class="ext" x="1870" y="30" width="465" height="70" rx="14"/>
+  <text x="2102" y="74" text-anchor="middle" style="font-size:21px">you · browser (LAN) or terminal</text>
+
+  <!-- process boxes -->
+  <g>
+    <rect class="proc" x="70" y="170" width="465" height="330" rx="18"/>
+    <text class="ttl mono" x="94" y="212">plant-sampler</text>
+    <text class="sub" x="94" y="244">process · userspace tty + GPIO</text>
+    <rect class="rowb" x="92" y="266" width="421" height="46" rx="6"/><text class="row" x="108" y="296">T1 reader · timerfd 1 Hz + poll(tty, button)</text>
+    <rect class="rowb" x="92" y="322" width="421" height="46" rx="6"/><text class="row" x="108" y="352">T2 aggregator · 10 s windows → ring</text>
+    <rect class="rowb" x="92" y="378" width="421" height="46" rx="6"/><text class="row" x="108" y="408">T3 heartbeat · 1 Hz</text>
+    <rect class="rowb" x="92" y="434" width="421" height="46" rx="6"/><text class="row" x="108" y="464">input -U Pico (-S synth, -R replay)</text>
+  </g>
+  <g>
+    <rect class="proc" x="670" y="170" width="465" height="330" rx="18"/>
+    <text class="ttl mono" x="694" y="212">plant-store</text>
+    <text class="sub" x="694" y="244">process · crash-consistent log</text>
+    <circle cx="1095" cy="206" r="20" fill="#2e7d5b"/><text x="1095" y="214" text-anchor="middle" style="font-size:22px;font-weight:bold;fill:#fff">D</text>
+    <rect class="rowb" x="692" y="266" width="421" height="46" rx="6"/><text class="row" x="708" y="296">T1 appender · CRC32 + seq no.</text>
+    <rect class="rowb" x="692" y="322" width="421" height="46" rx="6"/><text class="row" x="708" y="352">T2 flusher · fdatasync 1/min</text>
+    <rect class="rowb" x="692" y="378" width="421" height="46" rx="6"/><text class="row" x="708" y="408">T3 heartbeat · 1 Hz</text>
+    <rect class="rowb" x="692" y="434" width="421" height="46" rx="6"/><text class="row" x="708" y="464">start · cut torn tail, SEQ_GAP</text>
+  </g>
+  <g>
+    <rect class="proc" x="1270" y="170" width="465" height="330" rx="18"/>
+    <text class="ttl mono" x="1294" y="212">plant-analyzer</text>
+    <text class="sub" x="1294" y="244">process · one thread, one poll() loop</text>
+    <rect class="rowb" x="1292" y="266" width="421" height="46" rx="6"/><text class="row" x="1308" y="296">mq doorbell → read log (own cursor)</text>
+    <rect class="rowb" x="1292" y="322" width="421" height="46" rx="6"/><text class="row" x="1308" y="352">timerfd 1 s → model pass + beat</text>
+    <rect class="rowb" x="1292" y="378" width="421" height="46" rx="6"/><text class="row" x="1308" y="408">model · 12 h least squares + states</text>
+    <rect class="rowb" x="1292" y="434" width="421" height="46" rx="6"/><text class="row" x="1308" y="464">UDS listener · push to ≤ 4 clients</text>
+  </g>
+  <g>
+    <rect class="proc" x="1870" y="170" width="465" height="330" rx="18"/>
+    <text class="ttl mono" x="1894" y="212">plant-ui</text>
+    <text class="sub" x="1894" y="244">process · LED + dashboard (+ plantctl CLI)</text>
+    <rect class="rowb" x="1892" y="266" width="421" height="46" rx="6"/><text class="row" x="1908" y="296">T1 LED · ruled pattern, 10 ms steps</text>
+    <rect class="rowb" x="1892" y="322" width="421" height="46" rx="6"/><text class="row" x="1908" y="352">T2 subscriber · UDS, reconnect</text>
+    <rect class="rowb" x="1892" y="378" width="421" height="46" rx="6"/><text class="row" x="1908" y="408">T4 HTTP + SSE · dashboard :8080</text>
+    <rect class="rowb" x="1892" y="434" width="421" height="46" rx="6"/><text class="row" x="1908" y="464">T3 heartbeat · 1 Hz</text>
+  </g>
+
+  <!-- data flow between processes -->
+  <path class="fg" d="M538,322 L664,322" marker-end="url(#ag)"/>
+  <text class="lbl g" style="font-size:15px" x="602" y="262" text-anchor="middle" font-weight="bold">shm ring</text>
+  <text class="lbl g" style="font-size:15px" x="602" y="286" text-anchor="middle" font-weight="bold">0.1 Hz × 32 B</text>
+  <text class="lbl y" style="font-size:15px" x="602" y="352" text-anchor="middle">64 slots</text>
+  <text class="lbl y" style="font-size:15px" x="602" y="374" text-anchor="middle">≈ 10 min</text>
+
+  <path class="fg" d="M1138,322 L1264,322" marker-end="url(#ag)"/>
+  <text class="lbl g" style="font-size:15px" x="1202" y="262" text-anchor="middle" font-weight="bold">mq doorbell</text>
+  <text class="lbl g" style="font-size:15px" x="1202" y="286" text-anchor="middle" font-weight="bold">0.1 Hz × 8 B</text>
+  <text class="lbl y" style="font-size:15px" x="1202" y="352" text-anchor="middle">"log grew"</text>
+
+  <path class="fg" d="M1738,322 L1864,322" marker-end="url(#ag)"/>
+  <text class="lbl g" style="font-size:15px" x="1802" y="262" text-anchor="middle" font-weight="bold">UDS push</text>
+  <text class="lbl g" style="font-size:15px" x="1802" y="286" text-anchor="middle" font-weight="bold">1/min + events</text>
+  <text class="lbl y" style="font-size:15px" x="1802" y="352" text-anchor="middle">160 B/msg</text>
+
+  <!-- plants.db -> analyzer and sampler -->
+  <path class="fg" d="M1502,100 L1502,164" marker-end="url(#ag)"/>
+  <text class="lbl g" x="1516" y="140">profiles · start / SIGHUP</text>
+  <path class="fg" d="M1270,65 L302,65 L302,164" marker-end="url(#ag)"/>
+  <text class="lbl g" x="318" y="120">calibration · start / SIGHUP</text>
+
+  <!-- user <-> ui -->
+  <path class="fg" d="M2102,106 L2102,164" marker-start="url(#ag)" marker-end="url(#ag)"/>
+  <text class="lbl g" x="2088" y="128" text-anchor="end">HTTP + SSE :8080, LAN only</text>
+  <text class="lbl g" x="2088" y="150" text-anchor="end">plantctl · one-shot</text>
+
+  <!-- heartbeats to the supervisor -->
+  <path class="fr" d="M470,500 L470,540 L2102,540"/>
+  <path class="fr" d="M1070,500 L1070,540"/>
+  <path class="fr" d="M1670,500 L1670,540"/>
+  <path class="fr" d="M2102,500 L2102,584" marker-end="url(#ar)"/>
+  <text class="lbl r" x="2120" y="530" style="font-weight:bold">heartbeat 1 Hz each</text>
+  <text class="lbl r" x="2120" y="552" style="font-weight:bold">restart after 5 s silence</text>
+
+  <rect class="sup" x="1870" y="590" width="465" height="100" rx="18"/>
+  <text class="ttl mono" x="1894" y="634">plant-supervisor</text>
+  <text class="sub" x="1894" y="668">fork/exec · watches 4 daemons</text>
+  <circle cx="2295" cy="630" r="20" fill="#c62828"/><text x="2295" y="638" text-anchor="middle" style="font-size:22px;font-weight:bold;fill:#fff">E</text>
+
+  <!-- user / kernel divider -->
+  <path d="M35,765 L2370,765" stroke="#9aa0a6" stroke-width="2" stroke-dasharray="10 7"/>
+  <text class="lbl y" x="52" y="755">user space</text>
+  <text class="lbl y" x="52" y="786">kernel space · stock drivers only</text>
+
+  <!-- kernel band -->
+  <rect x="35" y="795" width="2335" height="255" rx="22" fill="#2b2f33"/>
+  <rect class="kern" x="70" y="830" width="465" height="190" rx="10"/>
+  <text class="kt mono" x="94" y="872">cdc_acm · USB serial</text>
+  <text class="kl" x="94" y="908">/dev/ttyACM0 (by-id name in the unit)</text>
+  <text class="kl" x="94" y="938">no custom module</text>
+  <text class="kl" x="94" y="968">i2c-dev path kept in the sampler,</text>
+  <text class="kl" x="94" y="996">tested, not wired</text>
+
+  <rect class="kern" x="670" y="830" width="465" height="190" rx="10"/>
+  <text class="kt mono" x="694" y="872">ext4 + mmc</text>
+  <text class="kl" x="694" y="908">page cache · block layer</text>
+  <text class="kl" x="694" y="938">log segments + plants.db</text>
+  <text class="kl" x="694" y="968">fdatasync → microSD</text>
+
+  <rect class="kern" x="1270" y="830" width="465" height="190" rx="10"/>
+  <text class="kt mono" x="1294" y="872">gpiolib · GPIO chardev</text>
+  <text class="kl" x="1294" y="908">v2 ioctls, no library</text>
+  <text class="kl" x="1294" y="938">GPIO27 in · button edge events</text>
+  <text class="kl" x="1294" y="968">GPIO17 out · status LED</text>
+
+  <rect class="kern" x="1870" y="830" width="465" height="190" rx="10"/>
+  <text class="kt mono" x="1894" y="872">watchdog (Pi 5)</text>
+  <text class="kl" x="1894" y="908">/dev/watchdog · timeout 15 s</text>
+  <text class="kl" x="1894" y="938">supervisor pets every 10 s</text>
+  <text class="kl" x="1894" y="968">driver name: from dmesg on the board</text>
+
+  <!-- process <-> kernel -->
+  <path class="fg" d="M400,830 L400,506" marker-end="url(#ag)"/>
+  <text class="lbl g" x="416" y="640" style="font-weight:bold">read() · 1 line/s</text>
+  <text class="lbl g" x="416" y="662" style="font-weight:bold">≈ 40 B/s</text>
+
+  <path class="fg" d="M902,500 L902,824" marker-end="url(#ag)"/>
+  <text class="lbl g" x="918" y="640" style="font-weight:bold">append ≈ 3.2 B/s</text>
+  <text class="lbl g" x="918" y="662" style="font-weight:bold">fdatasync 1/min</text>
+
+  <path class="fg" d="M1110,830 L1110,620 L1320,620 L1320,506" marker-end="url(#ag)"/>
+  <text class="lbl g" x="1128" y="645" style="font-weight:bold">reads the log · 32 B/rec</text>
+  <text class="lbl g" x="1128" y="667" style="font-weight:bold">24 h rebuild at start</text>
+
+  <path class="fa" d="M1380,830 L1380,690 L600,690 L600,408 L541,408" marker-end="url(#aa)"/>
+  <text class="lbl a" x="614" y="714" style="font-weight:bold">button edge event</text>
+  <text class="lbl a" x="614" y="736" style="font-weight:bold">≤ 10/day → sampler</text>
+
+  <path class="fa" d="M1870,470 L1800,470 L1800,720 L1690,720 L1690,824" marker-end="url(#aa)"/>
+  <text class="lbl a" x="1816" y="745" style="font-weight:bold">LED on/off · 10 ms steps</text>
+
+  <path class="fr" d="M2102,690 L2102,824" marker-end="url(#ar)"/>
+  <text class="lbl r" x="2118" y="745" style="font-weight:bold">pet 0.1 Hz</text>
+
+  <!-- hardware -->
+  <rect class="hw" x="70" y="1180" width="465" height="110" rx="14"/>
+  <text class="hwt" x="302" y="1224" text-anchor="middle">Pico 2 W</text>
+  <text class="hws" x="302" y="1254" text-anchor="middle">one PM1 line/s · 5 s HW watchdog</text>
+  <text class="hws" x="302" y="1276" text-anchor="middle">20 ms I2C timeouts</text>
+  <path class="fy" d="M400,1180 L400,1026" marker-end="url(#ay)"/>
+  <text class="lbl y" x="416" y="1110">USB · ≈ 40 B/s</text>
+
+  <rect class="hw" x="70" y="1400" width="220" height="100" rx="14"/>
+  <text class="hwt" x="180" y="1442" text-anchor="middle">soil probe</text>
+  <text class="hws" x="180" y="1472" text-anchor="middle">Gikfun EK1940</text>
+  <path class="fy" d="M180,1400 L180,1296" marker-end="url(#ay)"/>
+  <text class="lbl y" x="194" y="1354">ADC0 (GP26)</text>
+  <text class="lbl y" x="194" y="1376">16 reads/line</text>
+
+  <rect class="hw" x="315" y="1400" width="220" height="100" rx="14"/>
+  <text class="hwt" x="425" y="1442" text-anchor="middle">BME280</text>
+  <text class="hws" x="425" y="1472" text-anchor="middle">temp + RH · 0x76</text>
+  <path class="fy" d="M425,1400 L425,1296" marker-end="url(#ay)"/>
+  <text class="lbl y" x="439" y="1354">I2C0 · 1 Hz</text>
+
+  <rect class="hw" x="748" y="1180" width="310" height="110" rx="14"/>
+  <text class="hwt" x="903" y="1228" text-anchor="middle">microSD</text>
+  <text class="hws" x="903" y="1258" text-anchor="middle">log segments</text>
+  <path class="fy" d="M902,1020 L902,1174" marker-end="url(#ay)"/>
+  <text class="lbl y" x="918" y="1110">276 KB/day</text>
+
+  <rect class="hw" x="1272" y="1180" width="216" height="110" rx="14"/>
+  <text class="hwt" x="1380" y="1228" text-anchor="middle">button</text>
+  <text class="hws" x="1380" y="1258" text-anchor="middle">"I watered it"</text>
+  <path class="fa" d="M1380,1180 L1380,1026" marker-end="url(#aa)"/>
+  <text class="lbl a" x="1394" y="1110">≤ 10/day</text>
+
+  <rect class="hw" x="1582" y="1180" width="216" height="110" rx="14"/>
+  <text class="hwt" x="1690" y="1228" text-anchor="middle">status LED</text>
+  <text class="hws" x="1690" y="1258" text-anchor="middle">~330 Ω to GND</text>
+  <path class="fa" d="M1690,1020 L1690,1174" marker-end="url(#aa)"/>
+  <text class="lbl a" x="1704" y="1110">≤ 100 Hz edges</text>
+
+  <rect class="hw" x="1943" y="1180" width="320" height="110" rx="14"/>
+  <text class="hwt" x="2103" y="1228" text-anchor="middle">SoC watchdog timer</text>
+  <text class="hws" x="2103" y="1258" text-anchor="middle">hard-resets the board at 15 s</text>
+  <path class="fr" d="M2102,1020 L2102,1174" marker-end="url(#ar)"/>
+  <text class="lbl r" x="2118" y="1110">reg write 0.1 Hz</text>
+
+  <!-- legend -->
+  <circle cx="710" cy="1420" r="20" fill="#2e7d5b"/><text x="710" y="1428" text-anchor="middle" style="font-size:22px;font-weight:bold;fill:#fff">D</text>
+  <text x="745" y="1428" style="font-size:21px;font-weight:bold">crash-consistent log · plant-store</text>
+  <circle cx="710" cy="1472" r="20" fill="#c62828"/><text x="710" y="1480" text-anchor="middle" style="font-size:22px;font-weight:bold;fill:#fff">E</text>
+  <text x="745" y="1480" style="font-size:21px;font-weight:bold">supervised multi-process · plant-supervisor + HW watchdog</text>
+  <text class="lbl y" x="690" y="1530">Not drawn: relay + pump (out of scope, 2026-12-02). As built, redrawn from the code 2026-12-07;</text>
+  <text class="lbl y" x="690" y="1554">source: plantmon-architecture.svg.</text>
+
+  <text class="lbl g" x="1870" y="1430" style="font-weight:bold">Green: data flow</text>
+  <text class="lbl a" x="1870" y="1456" style="font-weight:bold">Amber dashed: GPIO events / output</text>
+  <text class="lbl r" x="1870" y="1482" style="font-weight:bold">Red dashed: heartbeat, restart, watchdog</text>
+  <text class="lbl y" x="1870" y="1508" style="font-weight:bold">Grey: hardware links</text>
+</svg>
