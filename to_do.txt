@@ -39,19 +39,21 @@ Group files:
     Pi; the Pi 5 watchdog driver name (bcm2835_wdt is Pi 4-era) from Larry's dmesg.
 [ ] EVALUATION.md, 3-4 pages (2026-12-07, after merging Quinn's and Larry's copies:
     ~3,700 words, every result off-Pi; trim to fit once the Pi numbers are in). Needs:
-    [ ] Commit the restored evidence: eval/2026-12-04-pipeline1h (#2, #7, #9),
-        eval/2026-12-04-mechD/ and -mechE/ were never committed and were lost when the
-        checkout was re-cloned 2026-12-07; restored the same day from session c3107662's
-        scratchpad and transcript (numbers match EVALUATION.md). pipeline1h/run.log is
-        matched by .gitignore's *.log: add it with `git add -f`.
+    [ ] Commit the four evidence logs .gitignore's *.log hides (they need `git add -f`):
+        eval/2026-12-04-pipeline1h/run.log, eval/2026-12-02-fault/eval4-recovery.log,
+        eval6-fakebus.log, eval3-crashsim.log (the last three restored 2026-12-07 from
+        session f5de7a0d's scratchpad; they match the excerpts in EVALUATION.md).
+    [ ] Evidence not in the repo (EVALUATION.md says so): ask Larry for the soak dry
+        run's FAIL output (RESTART 19 ms after the note) and the 26 h replay's files.
     [ ] Timing, idle AND loaded (stress-ng on all 4 cores), on the Pi: #1 tick jitter
         (24 h, real sensors) and #7 button -> dashboard (the analyzer pushes an EVENT
         on every press since 2026-12-02).
     [ ] CPU and RSS per process on the Pi: idle, and throughout the 48 h soak
         (pidstat -u -r 10 s). Off-Pi rerun with the analyzer done 2026-12-04 (#9).
     [ ] One domain-specific metric: forecast accuracy (predicted vs actual time to
-        threshold). Needs one real drying cycle. Fallback: replay error (a 26 h made-up
-        curve replayed 2026-12-02 gave forecasts within 1 % of the truth, Larry's session).
+        threshold). Needs one real drying cycle. Fallback: replay error, scored over a
+        whole replay from the MODEL lines (so far only two end-of-run plantctl spot checks
+        from Larry's 2026-12-02 26 h replay: ~46 h vs 45.7 h, ~26 h vs 25.7 h).
     [ ] Fault injection, still to add: #5 watchdog (Pi), #4 at 10x per daemon, real
         sensor unplugs (#6) and power pulls (#3) on the Pi.
     [ ] Mechanism D on the Pi's microSD: rerun eval/2026-12-04-mechD/run.sh, and

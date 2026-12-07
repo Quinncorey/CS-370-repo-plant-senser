@@ -6,13 +6,16 @@ REFLECTION.md on 2026-12-02 (Quinn's session).
 
 ## My reflection
 [Quinn writes this. Prompts, delete when done:
-- What you built and the hardest bug or decision in it.
-- One thing Claude got wrong that you caught, and how you caught it.
-- What you'd do differently on the team side (the M1 memo named
-  coordination as the biggest risk).
+- i built most of the back end work and the hardest bug to find was a huge issue with the sampler -> ring -> store -> queue ->
+   analyzer chain were I didn't feel it was working right and then the watchdog to make it work right. 
+- claude kept trying to make me rewrite the whole crash loop restart cought on october 28th and the reasion as due tp the lead to claude to not reveiwing the base or the rules so i had to force it to comple to the rule
+- I would have kept us better on track as the devission of labor and 2 weeks of no work early on bit us later for the reason of having to work on the final week and miss 1 point at the point 2. 
 - What you learned about systems programming that you didn't know in
   September.
-- If we did it again: two or three concrete changes.]
+- 1) the 
+- 2) 
+- 3)
+
 
 ---
 
