@@ -129,7 +129,7 @@
   <rect x="35" y="795" width="2335" height="255" rx="22" fill="#2b2f33"/>
   <rect class="kern" x="70" y="830" width="465" height="190" rx="10"/>
   <text class="kt mono" x="94" y="872">cdc_acm · USB serial</text>
-  <text class="kl" x="94" y="908">/dev/ttyACM0 (by-id name in the unit)</text>
+  <text class="kl" x="94" y="908">/dev/ttyACM0 (not yet the by-id name)</text>
   <text class="kl" x="94" y="938">no custom module</text>
   <text class="kl" x="94" y="968">i2c-dev path kept in the sampler,</text>
   <text class="kl" x="94" y="996">tested, not wired</text>
