@@ -1,20 +1,24 @@
 # plant-senser: evaluation
 
-Drafted 2026-11-09 in Quinn's session; Larry to review.
+Drafted 2026-11-09 in Quinn's session; Larry to review. Scripts and raw output for every
+result: plantmon/eval/<date>-<topic>/.
 Updated 2026-11-16 (Quinn's session): Test duration row, replay as built.
-Updated 2026-12-02 (Quinn's session): fault-injection excerpts (#3, #4, #6).
-Updated 2026-12-02 (Quinn's session): #1 jitter, idle vs loaded, off-Pi.
+Updated 2026-12-02 (Quinn's session): fault-injection excerpts (#3, #4, #6); #1 jitter, idle vs loaded.
+Updated 2026-12-04 (Quinn's session): 1 h pipeline with the real analyzer (#2, #7, #9);
+mechanism comparisons D and E; polling vs interrupt; I2C_BUS_STUCK naming.
 Updated 2026-12-04 (Larry's session): sensors on the Pico 2 W; soak checks; what the
 soak records per sensor; #6, #7, #10 and limitations brought up to date.
+Updated 2026-12-07: the two 2026-12-04 versions merged into this one.
 
 Status: nothing in this file has been measured on the Raspberry Pi yet. Both sensors
 work on the Pico 2 W since 2026-12-02 (Larry), and the Pi has read them through
 `plant-sampler -U` in a bring-up run (2026-12-04: soil raw ~3200 in dry air, BME280
 40 °C at 17.8 % RH, too warm). The calibration, the temperature check, the 48 h soak
-and every on-board evaluation are still to run. What exists today is off-Pi evidence from the lab machine (damascus), using synthesized
-[SYNTH] or fake [FAKE] data and the real daemon binaries. It shows the software behaves
-as designed. It does not show the hardware targets are met. Each result below says which
-kind it is, the command that produced it, and the date.
+and every on-board evaluation are still to run. What exists today is off-Pi evidence
+from the lab machines (damascus, x86, 24 cores; beijing for the soak dry run), using
+the real daemon binaries and made-up data. It shows the software behaves as designed.
+It does not show the hardware targets are met. Each result below says which kind it is,
+the command or directory that produced it, and the date.
 
 Labels: [SYNTH] = sampler -S synthesized readings; [FAKE] = fake_analyzer or fake_child
 stand-ins; [REPLAY] = recorded data replayed; no label = real sensors on the Pi.
@@ -23,65 +27,57 @@ stand-ins; [REPLAY] = recorded data replayed; no label = real sensors on the Pi.
 
 | # | Measurement | Target | Status | Result so far |
 |---|---|---|---|---|
-| 1 | Sampling rate and jitter (24 h) | Mean 1.00 Hz ± 1%; p99 interval 1 s ± 50 ms | Off-Pi evidence only | Run 2026-12-02 [SYNTH], damascus, store + sampler -S, 600 s idle then 600 s with all 24 cores busy (see Sampling jitter): **1.00000 Hz** both phases; interval p99 **1000 ms idle, 1001 ms loaded** (max deviation 0 / 11 ms), 0 of 599 intervals outside ± 50 ms, 0 ticks skipped. 10 min per phase, x86; the 24 h run on the Pi pending. With the Pico this measures the Pi's tick; the Pico reads on its own 1 s clock, so a reading can be up to ~1 s older than its tick |
-| 2 | Data loss, normal (7 days) | 0 sequence gaps | Off-Pi evidence only | 1 h run 2026-11-10 [SYNTH], damascus: supervisor -W + store + sampler -S + plant-ui -n, 3608 s, 0 RESTART, EXIT clean. `build/bin/plog_count <log>`: 367 records (360 aggregates = one per 10 s, 7 events), **0 sequence jumps, 0 gap records, 0 corrupt segments**. The boot marker isn't SYNTH-flagged (store-written, not sensor data); the other 366 records are. Earlier 1 h run 2026-11-07: next_seq 367, gaps not counted. 7-day run on the Pi pending |
-| 3 | Data loss on power cut (20 pulls) | ≤ 60 s lost per cut; 0 unrecoverable logs | Off-Pi evidence only | crashsim in make test, 2026-11-09 [SYNTH]: 200 SIGKILLs at a random 0-3 ms, 109,799 records, 0 violations (recovery always succeeds, seq never goes backwards); again 2026-12-02: 107,066 records, 0 violations (see Fault injection). Process crashes only: page-cache loss needs real power pulls |
-| 4 | Process recovery (kill -9 / SIGSTOP, 10x each) | Restart within 6 s; 0 records lost (sampler, store) | Off-Pi evidence only | test_supervisor [FAKE children]: kill -9 and SIGSTOP of a child each beat again within 6 s, at real timing. Hand run 2026-12-02 [SYNTH + FAKE], real daemons, once each (see Fault injection): kill -9 → respawn in 4-8 ms; SIGSTOP → respawn in 5.02 s; 0 sequence jumps, 0 gap records. Not yet run 10x per daemon, or on the Pi |
-| 5 | Watchdog recovery (SIGSTOP supervisor, 5x) | Reset within 15-17 s; logging within 90 s | Not yet run | Needs /dev/watchdog on the Pi; checklist A in to_do.txt |
-| 6 | Sensor fault detection (5 unplugs each) | Fault logged within 20 s; other sensor keeps logging | Off-Pi evidence only | test_sampler (fake I2C): SENSOR_FAULT bme280 reason=nack and ADC_TIMEOUT are logged. Hand run 2026-12-02 [fake bus] (see Fault injection): BME280 fault at 4 ms, ADC at 1.0 s, I2C_BUS_STUCK at 5 s after start (I2C path). Pico path: test_pico covers the line parser, test_sampler `t=- rh=-` → SENSOR_FAULT bme280 reason=pico_missing [fake tty]. Real unplugs mid-run, and the other sensor logging on, pending. On the Pico an unplugged probe leaves the ADC pin floating and may not be flagged at all: tried first in the 1 h soak rehearsal |
-| 7 | Event latency (20 presses) | p95 under 2 s, GPIO timestamp_ns → dashboard | Not yet run | Needs the button wired on the Pi. The analyzer pushes an EVENT on every press since 2026-12-02 (test_analyzer). plant-ui adds 0 ms measured push latency (UDS push → SSE, 2026-11-05 [FAKE]) |
-| 8 | Storage growth (7 days) | ≤ 350 KB/day | Off-Pi evidence only | bench_plog -K 2026-11-08 [SYNTH]: 8640 records = 276,480 B = 276.5 KB/day, +0.00% vs the 276 KB/day estimate. Real 7-day plog size pending |
-| 9 | Resource use (pidstat, 24 h) | Total CPU < 5%; total memory < 50 MB | Off-Pi evidence only | 1 h run 2026-11-10 [SYNTH], damascus (x86, 24 cores), no analyzer: pidstat -u -r every 10 s (359 samples): total **0.42 % of one core** average, 0.90 % worst 10 s window (plant-ui 0.35, store 0.04, sampler 0.02, supervisor 0.01). /proc RSS total ≈ 8.8 MB, +8 KB over the hour (store only); fds flat t=305..3605 s (sup 7, store 8, sampler 5, ui 6). Not representative of a Pi 5 core; the analyzer isn't included |
+| 1 | Sampling rate and jitter (24 h) | Mean 1.00 Hz ± 1%; p99 interval 1 s ± 50 ms | Off-Pi only | 2026-12-02 [SYNTH], damascus, 10 min idle + 10 min all 24 cores busy: **1.00000 Hz** both phases, p99 **1000 / 1001 ms**, 0 of 599 intervals outside ± 50 ms, 0 ticks skipped (see Sampling jitter). 24 h on the Pi pending. With the Pico this measures the Pi's tick; the Pico reads on its own 1 s clock, so a reading can be up to ~1 s older than its tick |
+| 2 | Data loss, normal (7 days) | 0 sequence gaps | Off-Pi only | 1 h full pipeline **with the real analyzer**, 2026-12-04 [SYNTH]: 368 records (361 aggregates + 7 events), **0 sequence jumps, 0 gap records, 0 corrupt segments**, 0 restarts, clean exit (eval/2026-12-04-pipeline1h). Same result without the analyzer, 2026-11-10 (367 records). The boot marker isn't SYNTH-flagged (store-written, not sensor data). 7 days on the Pi pending |
+| 3 | Data loss on power cut (20 pulls) | ≤ 60 s lost per cut; 0 unrecoverable logs | Off-Pi only | crashsim [SYNTH]: 200 SIGKILLs at a random 0-3 ms, 109,799 records (2026-11-09) and 107,066 records (2026-12-02), **0 violations** (recovery always succeeds, seq never goes backwards; see Fault injection). Process crashes only: page-cache loss needs real power pulls |
+| 4 | Process recovery (kill -9 / SIGSTOP, 10x each) | Restart within 6 s; 0 records lost (sampler, store) | Off-Pi only | test_supervisor [FAKE] at real timing; real daemons once each 2026-12-02 [SYNTH + FAKE]: kill -9 → respawn in **4-8 ms**, SIGSTOP → **5.02 s**, 0 sequence jumps, 0 gap records (see Fault injection). 10x per daemon, and on the Pi, pending |
+| 5 | Watchdog recovery (SIGSTOP supervisor, 5x) | Reset within 15-17 s; logging within 90 s | Not yet run | Needs /dev/watchdog on the Pi (to_do.txt checklist A) |
+| 6 | Sensor fault detection (5 unplugs each) | Fault logged within 20 s; other sensor keeps logging | Off-Pi only | I2C path, fake bus 2026-12-02: BME280 fault at 4 ms, ADC at 1.0 s, I2C_BUS_STUCK at 5 s (see Fault injection). Pico path: test_pico covers the line parser; test_sampler `t=- rh=-` → SENSOR_FAULT bme280 reason=pico_missing [fake tty]. Real unplugs mid-run, and the other sensor logging on, pending. On the Pico an unplugged probe leaves the ADC pin floating and may not be flagged at all: tried first in the 1 h soak rehearsal |
+| 7 | Event latency (20 presses) | p95 under 2 s, GPIO timestamp_ns → dashboard | Off-Pi only | 1 h run as #2: 6 synthetic presses, press → EVENT at a dashboard client: **median 590 ms, max 981 ms**. The 0.2-1.0 s spread is the store draining the ring once a second. Weak: 6 presses not 20, and timed from the sampler, not the kernel's GPIO timestamp. The analyzer pushes an EVENT on every press since 2026-12-02 (test_analyzer); plant-ui adds 0 ms measured push latency (UDS push → SSE, 2026-11-05 [FAKE]). 20 real presses need the button wired on the Pi |
+| 8 | Storage growth (7 days) | ≤ 350 KB/day | Off-Pi only | bench_plog -K 2026-11-08 [SYNTH]: 8640 records = 276,480 B = **276.5 KB/day**, exactly the estimate. Real 7-day plog size pending |
+| 9 | Resource use (pidstat, 24 h) | Total CPU < 5%; total memory < 50 MB | Off-Pi only | 1 h run as #2, all five processes: **0.35 % of one core** (worst 10 s: 0.7 %), **12.0 MB** RSS, flat fds and memory. An x86 core isn't a Pi 5 core; 24 h on the Pi pending |
 | 10 | Sensor accuracy | BME280 ± 1 °C at 3 temperatures; probe repeatable ± 3% of range | Not yet run | Bring-up 2026-12-04 read 40 °C at 17.8 % RH: the BME280 is being warmed by something near it. Method: README steps 4a (probe, 60 s dry and wet averages from the Pico's raw lines) and 4b (thermometer beside the BME280, after moving it away from the boards) |
 
-Forecast accuracy (predicted vs actual time to threshold) is not a numbered target in
-DESIGN.md. The analyzer exists (2026-12-02) and logs one MODEL line a minute (soil,
-rate, time to threshold), which the soak records in `journal.log`. It still needs a
-real drying cycle; the scoring method is still to be decided (to_do.txt, Analyzer).
-Fallback: replay error (a 26 h made-up curve replayed 2026-12-02 gave forecasts within
-1 % of the truth [REPLAY]).
+Forecast accuracy (predicted vs actual time to threshold) is our domain-specific metric
+but not a numbered target in DESIGN.md. The analyzer exists (2026-12-02) and logs one
+MODEL line a minute (soil, rate, time to threshold), which the soak records in
+`journal.log`. It still needs a real drying cycle; the scoring method is Larry's to
+decide (to_do.txt, Analyzer). Fallback: replay error (a 26 h made-up curve replayed
+2026-12-02 through the real analyzer gave forecasts within 1 % of the truth [REPLAY]).
 
 ## Sampling jitter, idle vs loaded (off-Pi) [SYNTH]
 
-Run on damascus (x86, 24 cores), 2026-12-02, `plantmon/eval/2026-12-02-jitter/run1.sh`.
-plant-store and `plant-sampler -S -v` run together, ring on and the store draining it,
-for 600 s idle, then 600 s with one `yes > /dev/null` per core (24 hogs; load average
-24.85 at the end). Each 1 Hz tick comes from the sampler's T1 timerfd (CLOCK_MONOTONIC,
-absolute, 1 s period, the same code path as on the Pi). The sampler takes its own
-CLOCK_MONOTONIC timestamp as soon as it wakes and prints `t=<s.ms> tick=N`. Readings are
-synthesized, so this measures the timing only. `stats1.py` computes the intervals from
-the printed timestamps:
+2026-12-02, damascus, `plantmon/eval/2026-12-02-jitter/run1.sh`: plant-store +
+`plant-sampler -S -v` for 600 s idle, then 600 s with one `yes > /dev/null` per core
+(24 hogs; load average 24.85 at the end). Each tick is the sampler's real T1 timerfd
+(absolute CLOCK_MONOTONIC, 1 s period, the Pi's code path), timestamped as it wakes;
+readings are synthesized, so this measures timing only. `stats1.py` computes the
+intervals from the printed timestamps.
 
 | Phase | Ticks | Rate | Interval min / p50 / p99 / max | \|dev\| p99 / max | Outside ± 50 ms | Skipped |
 |---|---|---|---|---|---|---|
-| Idle | 600 | 1.00000 Hz (+0.000%) | 1000 / 1000 / 1000 / 1000 ms | 0 / 0 ms | 0 | 0 |
-| Loaded (24 hogs) | 600 | 1.00000 Hz (+0.000%) | 989 / 1000 / 1001 / 1011 ms | 2 / 11 ms | 0 | 0 |
+| Idle | 600 | 1.00000 Hz | 1000 / 1000 / 1000 / 1000 ms | 0 / 0 ms | 0 | 0 |
+| Loaded (24 hogs) | 600 | 1.00000 Hz | 989 / 1000 / 1001 / 1011 ms | 2 / 11 ms | 0 | 0 |
 
-    ticks-loaded.txt: ticks=600 span_s=599.000 rate_hz=1.00000 (+0.000%) interval_ms
-    min=989 p50=1000 p99=1001 max=1011 |dev| p99=2 max=11 outside_50ms=0
-    tick_numbers_skipped=0
+Both meet the target. Under load a late tick (1011 ms) is followed by a short one
+(989 ms): the timer is absolute, so lateness doesn't accumulate. Both daemons exited 0;
+the store logged only the expected MQ_FULL lines (no analyzer read the queue).
 
-Both phases meet the target (mean 1.00 Hz ± 1 %, p99 within 1 s ± 50 ms). Under load
-a late wakeup is followed by a short interval (1011 ms, then 989 ms). The timer is
-absolute, so a late tick doesn't push the next one back, and the mean rate stays exact.
-Both daemons exited 0, and the store logged only the expected MQ_FULL lines (no analyzer
-reads the queue).
+Limits: millisecond timestamps (idle jitter under 1 ms reads as 0), 10 min not 24 h,
+CPU load only (no I/O, memory or interrupt pressure), x86 with 24 cores not a Pi 5
+with 4, and no real sensor read in a synthesized tick. Still to do on the Pi: 24 h with
+real sensors, idle and with `stress-ng` on all 4 cores.
 
-Limits: timestamps are printed to the millisecond, so idle jitter under 1 ms reads as
-0. Each phase ran 10 min, not 24 h. The load is CPU only (no I/O, memory, or
-interrupt pressure). An x86 lab machine with 24 cores is not a Pi 5 with 4. Synthesized
-readings skip the I2C transfers, which add bus time to each real tick. The 24 h run with
-real sensors, idle and with `stress-ng` on all 4 cores, is still to do on the Pi.
+## Fault injection (off-Pi)
 
-## Fault injection: log excerpts (off-Pi)
-
-Hand runs on damascus, 2026-12-02, of the real binaries. Timestamps are wall clock (ms),
-added as each stderr line was read; `###` lines are the injector. Full raw logs and the
-run script: `plantmon/eval/2026-12-02-fault/`.
+Hand runs of the real binaries on damascus, 2026-12-02; timestamps are wall clock (ms),
+added as each stderr line was read; `###` lines are the injector. Excerpts only (some
+lines left out, err= tails cut); the raw logs and scripts are in
+`plantmon/eval/2026-12-02-fault/`.
 
 ### #4 Process recovery [SYNTH + FAKE]
-plant-supervisor -W with plant-store, plant-sampler -S and plant-ui -n (fake analyzer).
-Each child killed once with SIGKILL, then the sampler and the store each stopped with
+plant-supervisor -W with plant-store, plant-sampler -S and plant-ui -n (fake analyzer);
+each child killed once with SIGKILL, the sampler and store each stopped once with
 SIGSTOP, then a clean SIGTERM to the supervisor (`eval4-run.sh`, `eval4-recovery.log`).
 
     16:00:45.202 ### kill -9 plant-store pid=1573673
@@ -99,48 +95,109 @@ SIGSTOP, then a clean SIGTERM to the supervisor (`eval4-run.sh`, `eval4-recovery
     ...
     16:02:26.349 plant-supervisor: EXIT clean
 
-| Fault | Injected → new child spawned | Target |
+| Fault | Injected → new child | Target |
 |---|---|---|
-| kill -9 plant-store | 8 ms | ≤ 6 s |
-| kill -9 plant-sampler | 6 ms | ≤ 6 s |
-| kill -9 plant-ui | 4 ms | ≤ 6 s |
-| SIGSTOP plant-sampler | 5.015 s (5 s of silence, SIGKILL, then a 1 s backoff) | ≤ 6 s |
-| SIGSTOP plant-store | 5.019 s | ≤ 6 s |
+| kill -9 store / sampler / ui | 8 / 6 / 4 ms | ≤ 6 s |
+| SIGSTOP sampler / store | 5.015 / 5.019 s (5 s silence, SIGKILL, 1 s backoff) | ≤ 6 s |
 
 `plog_count` afterwards (`eval4-plog_count.txt`): 12 records, **0 sequence jumps, 0 gap
-records, 0 corrupt segments**. Each store restart picked up at the next sequence number.
+records, 0 corrupt segments**. Each store restart resumed at the next sequence number.
 A killed or stopped sampler loses the readings of its unfinished 10 s window, which were
-never a record. A stopped store loses nothing, because the ring holds the sampler's
-records until the new store drains them. One run of each fault, not the 10x the target
-asks for, and on x86, not the Pi.
+never a record; a stopped store loses nothing, because the ring holds the records until
+the new store drains them. One run per fault, not 10, and on x86, not the Pi.
 
-Seen: after its restart, plant-ui showed NOT_READY (BLIP_2S) for 35 s until the fake
-analyzer's next push, while its first start got a SNAPSHOT right away. That comes from
-the fake serving one client between sleeps. It hasn't been checked against the real analyzer.
+Seen: a restarted plant-ui showed NOT_READY (BLIP_2S) for 35 s until the fake analyzer's
+next push, while its first start got a SNAPSHOT right away. That comes from the fake
+serving one client between sleeps; not yet checked against the real analyzer.
 
 ### #6 Sensor fault detection [fake bus]
-plant-sampler on `-I /dev/null`: the bus opens, but every I2C transfer fails. No readings
-are produced, so there is no data to label (`eval6-fakebus.log`).
+plant-sampler on `-I /dev/null`: the bus opens, every I2C transfer fails, no readings,
+so there is no data to label (`eval6-fakebus.log`).
 
     16:02:50.873 ### start
-    16:02:50.877 plant-sampler: SENSOR_FAULT bme280 reason=nack err=Inappropriate ioctl for device
-    16:02:51.878 plant-sampler: ADC_TIMEOUT count=1 err=Inappropriate ioctl for device
+    16:02:50.877 plant-sampler: SENSOR_FAULT bme280 reason=nack
+    16:02:51.878 plant-sampler: ADC_TIMEOUT count=1
     16:02:55.877 plant-sampler: I2C_BUS_STUCK
     16:03:00.877 plant-sampler: I2C_RECOVERY failed
 
-BME280 fault logged 4 ms after start, the soil ADC on the first tick (1.0 s), and the bus
-declared stuck at 5 s and retried every 10 s, against a 20 s target. Not shown: a real
-unplug mid-run, and "the other sensor keeps logging" (both fail here).
+BME280 fault 4 ms after start, the soil ADC on the first tick (1.0 s), the bus declared
+stuck at 5 s and retried every 10 s: all within the 20 s target. Not shown: a real
+unplug mid-run, and the other sensor logging on (both fail here). I2C_BUS_STUCK is a
+misleading name: it fires when no chip answers, not when SDA is held low (found from
+Larry's Pi 5 output, PROMPTLOG 2026-12-02). This is the I2C path; the Pico path is
+covered by test_pico and test_sampler (#6 above).
 
 ### #3 Power cut (process-crash stand-in) [SYNTH]
-`crashsim 200` (`eval3-crashsim.log`):
-
-    crashsim (SYNTH): 200 kills, 107066 records, 0 torn tails truncated, 0 violations
-
-test_store_fault (in make test) covers the storage fault paths. An injected ENOSPC
-rotates the oldest segment out (LOG_ROTATE, nothing lost). EIO holds records and drains
-them in order. A full hold writes one SYNTH GAP record. An fdatasync EIO logs
+`crashsim 200` (`eval3-crashsim.log`): 200 kills, 107,066 records, 0 torn tails,
+**0 violations**. test_store_fault (in make test) covers the storage faults: ENOSPC
+rotates the oldest segment out (LOG_ROTATE, nothing lost), EIO holds records and drains
+them in order, a full hold writes one SYNTH GAP record, an fdatasync EIO logs
 STORAGE_FAULT and exits 2. Real power pulls on the microSD are still to run on the Pi.
+
+## Mechanism comparisons (off-Pi) [SYNTH]
+
+Each mechanism against the obvious simpler choice, 2026-12-04, on damascus's local NVMe
+(ext4). A Pi's microSD will be slower: read the ratios, not the times. Scripts and raw
+output: plantmon/eval/2026-12-04-mechD/ and -mechE/.
+
+### D: plog vs SQLite vs syncing every write
+
+`run.sh 600`: the same 32 B records at 24/s for 600 s per setup, one batch a second.
+bench_plog vs bench_sqlite; times are of the durable step (fsync, or INSERT/COMMIT).
+
+| Setup | Durable steps | p50 / p99 / max | Worst-case loss on power cut |
+|---|---|---|---|
+| plog, fsync every record | 14,400 | 0.49 / 6.3 / 13.7 ms | 1 record |
+| plog, fsync every 1 s | 600 | 6.1 / 6.6 / 7.3 ms | 1 s |
+| plog, fsync every 60 s (**plant-store**) | 10 | 6.3 / 6.4 / 6.4 ms | 60 s |
+| SQLite rollback journal, commit per row (its safe default) | 14,400 | 1.2 / 7.4 / 15.0 ms | 1 record |
+| SQLite WAL, commit per row | 14,400 | 0.26 / 6.0 / 12.3 ms | 1 record |
+| SQLite WAL, commit per 60 s | 10 | 6.4 / 6.8 / 6.8 ms | 60 s |
+
+One day at the real rate: plog **276.5 KB**, SQLite WAL **245.8 KB** (11 % smaller:
+SQLite packs small integers, plog spends 16 B a record on CRC32, magic, flags and seq).
+
+- The sync interval matters, the engine barely does: at 60 s, plog and SQLite WAL cost
+  the same ~6.4 ms per sync, 1,440x fewer syncs than per record. The ≤ 60 s loss bound
+  sets the interval.
+- Speed and size don't favor plog. Its case is evidence: a seq and CRC32 on every record,
+  so a torn tail is cut at start and every lost record shows up as a SEQ_GAP (#2, #3).
+  SQLite would recover too, but wouldn't say what was lost. plog's write path is one
+  write() with no library, and its crash behavior fits in a test we run.
+- The per-record p50s (0.49 / 0.26 ms) are likely the NVMe cache absorbing small
+  flushes; expect no such shortcut on microSD.
+- Not measured: bytes written per sync (flash wear). A WAL commit writes whole 4 KB
+  pages, a plog sync ~192 B. bench_plog -D counts sectors, on an idle Pi only.
+
+### E: plant-supervisor + hardware watchdog vs systemd Restart= alone
+
+`run.sh`: a stand-in child as a systemd user service with plantmon.service's settings
+(Restart=on-failure, RestartSec=2s), systemd 252, against our #4 numbers.
+
+| Fault, 5x each | systemd Restart= alone | plant-supervisor |
+|---|---|---|
+| kill -9 | new process in **2.03-2.08 s** (= RestartSec) | respawn in 4-8 ms (first restart has no backoff) |
+| SIGSTOP (hung) | **never**: after 60 s, still "active", process state T, NRestarts unchanged, all 5 times | heartbeat silent 5 s → SIGKILL → respawn in 5.02 s |
+| supervisor itself hangs | n/a | hardware watchdog resets the board in 15 s (#5, Pi pending) |
+
+A hung daemon is what mechanism E is for: alive but not working looks healthy to
+Restart=. systemd could catch it with WatchdogSec= and sd_notify; we use our own
+heartbeat because it needs no libsystemd, its timing is testable off-systemd (-T),
+shutdown runs in reverse start order, and a child that keeps failing is given up on
+alone (GIVE_UP) instead of the start-rate limit stopping the whole service. systemd
+still runs the supervisor, so a supervisor crash is restarted too.
+
+### Polling vs interrupt (argued: no hardware)
+
+ADS1115 (ALERT/RDY not wired): a reading is write config, sleep one conversion (7.8 ms
+at 128 SPS), poll status at 1 ms, read result: 3 I2C transactions a second, 4 if the
+chip runs slow. ALERT/RDY would save about one, well under 1 ms of bus time, for a wire,
+a GPIO line and a second event source. Polling wins at 1 Hz. Under option B (Pico over
+USB) this path isn't used on the board.
+
+Button: GPIO edge events give a kernel timestamp and no wakeups while idle. Polling at
+10 ms would mean 100 wakeups a second, timestamps rounded to 10 ms (#7 starts from that
+timestamp), and the same debounce. Edge events win.
 
 ## 48 h soak: how it is recorded (not yet run)
 
@@ -183,19 +240,19 @@ the verdict reads FAIL as designed.
 
 ## Limitations: closing the loop on the constraints table
 
-Each row is one constraint from DESIGN.md's "Constraints and substitutions" table: what
-we narrowed the claim to, which evaluation tests it, and what is still unproven. "Pending"
-means the evaluation has not run; it is filled in after the soak.
+One row per constraint in DESIGN.md's "Constraints and substitutions": the narrowed
+claim, what tests it, and what is still unproven. "Pending" = not run yet; filled in
+after the soak.
 
-| Constraint | What DESIGN.md claimed | Tested by | Result | Still unproven |
+| Constraint | Claim | Tested by | Result | Still unproven |
 |---|---|---|---|---|
-| Soil probe (capacitive, not volumetric) | "Percent of this pot's calibrated range" only; no comparison between pots | #10 (repeatability, 5 dips each); #6 (probe fault) | Pending | The two-point dry/wet calibration hasn't been done on the Pico's 0-4095 scale, so no percent reading exists yet from the real probe (dry air reads ~3200). The log keeps only the calibrated percent, not the raw count, so a wrong calibration can't be corrected afterwards. Drift with soil temperature isn't measured or corrected |
-| Plant thresholds (hand-built, coarse) | Reminders are "within the species' recommended band", not optimal for plant health | Not testable by a measurement; the 10-row species_seed.sql is the evidence | Table exists (10 species; ~15 were planned) | Whether the bands suit a real plant. Only a long run with a real user (The Reach, optional) would show it |
-| Test duration (days per drying cycle) | One accelerated real cycle (small pot, fan) plus replay up to 1000×, every replayed result labeled | Forecast accuracy, predicted vs actual | Replay built 2026-11-14 [REPLAY]: `plant-sampler -R <csv> -x 1..1000`. The speed is set by free ring slots, so the ceiling is about 640× (688× measured on damascus at `-x 1000`). No record is dropped, and `REPLAY_DONE` logs the speed reached. `tests/test_replay.c` (in `make test`) covers the CSV parser, the refused inputs, and a 200-row pipeline run at `-x 1000`. The analyzer is built (2026-12-02); a 26 h made-up curve replayed at ~650× gave forecasts within 1 % of the truth [REPLAY]. Pending: the recorded real cycle | A fan-dried small pot dries faster than a houseplant pot, so forecasts may not carry over to 5-10 day cycles. Only test data has been replayed so far, never a real recording. Replayed records keep their recording time (`mono_s`); the analyzer only compares `mono_s` between records (Larry, 2026-12-02) |
-| Timekeeping (no RTC) | Records carry monotonic time + boot counter; wall time comes from CLOCK_SYNCED markers; records ordered by sequence number | #3 (power cuts reboot without network time); test_store_clock [SYNTH] | Off-Pi: test_store_clock passes | A boot with no network: we haven't shown how long records stay without wall time, or how the report presents them |
+| Soil probe (capacitive, not volumetric) | "Percent of this pot's calibrated range"; no comparing pots | #10 (repeatability, 5 dips each); #6 (probe fault) | Pending | The probe now reads through the Pico's 12-bit ADC (option B), not the ADS1115, and the two-point dry/wet calibration hasn't been done on that 0-4095 scale, so no percent reading exists yet from the real probe (dry air reads ~3200). The log keeps only the calibrated percent, not the raw count, so a wrong calibration can't be corrected afterwards. Soil-temperature drift isn't measured or corrected |
+| Plant thresholds (hand-built, coarse) | "Within the species' recommended band", not optimal for plant health | Not testable by a measurement; species_seed.sql is the evidence | Table exists (10 species; ~15 planned) | Whether the bands suit a real plant. Only a long run with a real user (The Reach, optional) would show it |
+| Test duration (days per drying cycle) | One accelerated real cycle (small pot, fan) plus replay up to 1000×, every replayed result labeled | Forecast accuracy, predicted vs actual | Replay built 2026-11-14 [REPLAY]: `plant-sampler -R <csv> -x 1..1000`; the speed is set by free ring slots, so the ceiling is about 640× (688× measured on damascus at `-x 1000`); no record is dropped and `REPLAY_DONE` logs the speed reached. test_replay in make test. A 26 h made-up curve replayed at ~650× through the real analyzer gave forecasts within 1 % of the truth [REPLAY]. Pending: the recorded real cycle | No real recording replayed yet; a fan-dried small pot may not predict a 5-10 day pot. Replayed records keep their recording time (`mono_s`); the analyzer only compares `mono_s` between records (Larry, 2026-12-02) |
+| Timekeeping (no RTC) | Monotonic time + boot counter; wall time from CLOCK_SYNCED markers; records ordered by sequence number | #3 (power cuts reboot without network time); test_store_clock [SYNTH] | Off-Pi: test_store_clock passes | A boot with no network: how long records stay without wall time, and how the report presents them |
 | Temperature accuracy (heat from the boards) | BME280 on a 20 cm cable; offset measured against a reference thermometer | #10 (± 1 °C at 3 temperatures) | Pending. Bring-up 2026-12-04 read 40 °C at 17.8 % RH, well above the room | Until it is moved and checked against a thermometer (README 4b), every temperature we report is uncorrected; the soak's -10..60 °C check would not catch 40 °C |
-| Power (no UPS) | Up to 60 s of loss per outage, never a corrupt log (mechanism D) | #3 (20 random power pulls) | Off-Pi: crashsim covers process kills only | Real page-cache loss and microSD behavior on a power cut |
-| Watering detection (button + jump) | A small top-up may not register; a forgotten press leaves only jump detection | #7 (button latency); analyzer tests on replayed curves | Analyzer built 2026-12-02: test_model checks the fit restarts after a watering, test_analyzer the button's EVENT push and FIT_RESET [SYNTH]. #7 and the +10-point jump on real data pending | How small a watering the +10-point jump rule misses |
+| Power (no UPS) | ≤ 60 s lost per outage, never a corrupt log (mechanism D) | #3 (20 random power pulls) | Off-Pi: crashsim, process kills only | Real page-cache loss and microSD behavior on a power cut |
+| Watering detection (button + jump) | Button + a +10-point jump; a small top-up may not register; a forgotten press leaves only jump detection | #7 (button latency); analyzer tests on replayed curves | Analyzer built 2026-12-02: restarts the fit on a jump (test_model) or a press (test_window; test_analyzer checks the EVENT push and FIT_RESET) [SYNTH]. #7 and the jump on real data pending | How small a watering the +10-point jump rule misses, on real soil |
 | Sensor interface (Pico 2 W over USB serial) | Readings arrive one line a second; a lost link is logged and retried every 10 s; the Pico reboots itself if it hangs | Soak (PICO_* lines, windows with < 10 reads); #6 (USB unplug) | Off-Pi: test_pico [fake tty]. Watchdog and I2C timeouts in the firmware since 2026-12-04, not yet flashed or tested | Whether two separate 1 s clocks keep windows with < 10 reads under 1 %; whether a floating ADC pin is flagged when the probe is unplugged |
-| Actuator (optional relay + pump) | Time-limited to 30 s, no feedback on volume; may be dropped | Failure table rows RELAY_TIMEOUT, WATERING_NO_EFFECT | Not built | Whether the relay is kept at all; if dropped, the evaluation says so and the claim is the reminder only |
-| Pressure (not logged) | No room in the 32 B record; the watering model doesn't use it | #8 (storage growth assumes no pressure) | Off-Pi: 276.5 KB/day without pressure [SYNTH] | Nothing, as long as the model doesn't need it. If it ever does, the record format changes |
+| Actuator (optional relay + pump) | Optional, 30 s limit, no feedback on volume | n/a | Out of scope (decided 2026-12-02); not built | Nothing: the claim is the reminder only |
+| Pressure (not logged) | No room in the 32 B record; the watering model doesn't use it | #8 (storage growth assumes no pressure) | Off-Pi: 276.5 KB/day without it [SYNTH] | Nothing, unless the model ever needs it; then the record format changes |
