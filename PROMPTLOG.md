@@ -254,7 +254,8 @@
 - What the entry got right: the bus wasn't stuck. Larry's pinctrl output showed SDA and
   SCL both pu | hi while the sampler logged I2C_BUS_STUCK. In plant-sampler.c bus_down()
   logs STUCK whenever neither chip answers, which is "bus empty / NACK", not SDA held
-  low. A misleading log name in my code, found from his real output (my fix: next entry).
+  low. A misleading log name in my code, found from his real output (fix still open,
+  to_do.txt).
 - Problems I raised with option B:
   - The 200-300 line estimate was made without reading the sampler ("I haven't seen
     the sampler's code"). The -R replay path already swaps the data source (replayer()
@@ -280,9 +281,6 @@
 - What I took from it: we need better documentation and communication of what is
   happening. The board was "working" in to_do.txt while our daemons had never read a
   real sensor on it, and the Pico had never been written into CLAUDE.md or the M2 doc.
-
-## 2026-12-24: Quinn's session: handware issue
-- Commit: pending (Quinn commits).
 
 ## 2026-12-02: Larry's session: first run on the Pi 5, sensors not on the Pi's I2C bus
 - First time the repo ran on the Raspberry Pi 5. I asked Claude for exact commands to

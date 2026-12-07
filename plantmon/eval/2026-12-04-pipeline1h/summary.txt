@@ -1,0 +1,25 @@
+presses=6 matched=6 latency_ms=['589.5', '380.8', '981.0', '570.4', '232.9', '702.0']
+  min=232.9 median=589.5 max=981.0 p95(nearest-rank)=981.0 ms
+sse messages=85 by kind={1: 1, 3: 24, 2: 60} silent_any=False
+states seen: {'NOT_READY': 43, 'OVERWATERED': 18, 'WATER_NOW': 24}
+sse with data but no SYNTH flag: 0
+RESTART: 0
+GIVE_UP: 0
+EXIT: 5
+MQ_FULL: 0
+SILENT: 0
+FAULT: 0
+ERROR: 0
+STATE from: 19
+analyzer lines without [SYNTH] after first data: 1
+plant-superviso  fds 8..8  rss_kb 1552..1552 (t>=300s, n=55)
+plant-store      fds 8..8  rss_kb 1820..1828 (t>=300s, n=55)
+plant-sampler    fds 5..5  rss_kb 3424..3424 (t>=300s, n=55)
+plant-analyzer   fds 9..9  rss_kb 3588..3588 (t>=300s, n=55)
+plant-ui         fds 8..8  rss_kb 1848..1848 (t>=300s, n=55)
+pidstat plant-superviso  mean %CPU 0.017  max RSS 1344 KB  samples 360
+pidstat plant-store      mean %CPU 0.046  max RSS 1536 KB  samples 360
+pidstat plant-sampler    mean %CPU 0.022  max RSS 2880 KB  samples 360
+pidstat plant-analyzer   mean %CPU 0.006  max RSS 3456 KB  samples 360
+pidstat plant-ui         mean %CPU 0.260  max RSS 1344 KB  samples 360
+pidstat total mean %CPU 0.350 (of one core); sum of max RSS 10.3 MB

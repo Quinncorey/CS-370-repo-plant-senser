@@ -1,0 +1,22 @@
+mechanism D comparison [SYNTH data] [off-Pi unless the host says pi]
+date 2026-12-04T16:10:50-07:00  HEAD d53e011  host damascus  x86_64
+disk: /dev/nvme0n1p3 ext4
+
+bench_plog (SYNTH data): 600 s per policy, 24 records/s, dir /tmp/C836989378-mechD/benchplog
+policy        records  fsyncs    p50_us    p99_us    max_us  at_risk          
+per-record      14400   14400       487      6276     13668        1 (  0.0 s)
+per-batch       14400     600      6138      6580      7289       24 (  1.0 s)
+10 s            14400      60      6210      6497      6497      240 ( 10.0 s)
+60 s            14400      10      6309      6354      6354     1440 ( 60.0 s)
+
+bench_sqlite (SYNTH data, SQLite 3.34.1): 600 s per policy, 24 rows/s, dir /tmp/C836989378-mechD/benchsql
+policy        records commits    p50_us    p99_us    max_us  at_risk
+del/rec         14400   14400      1235      7358     15001        1 (  0.0 s)
+wal/rec         14400   14400       261      6007     12308        1 (  0.0 s)
+wal/60s         14400      10      6357      6758      6758     1440 ( 60.0 s)
+
+bench_plog -K (SYNTH data): 8640 records = one day at 0.1 Hz
+on disk: 276480 B in 1 file(s) = 276.5 KB/day; estimate 276480 B (276.5 KB/day), +0.00%
+
+bench_sqlite -K (SYNTH data): 8640 rows = one day at 0.1 Hz, WAL, commit per 60 s
+on disk: 245760 B = 245.8 KB/day; plog 276480 B (276.5 KB/day), -11.11%

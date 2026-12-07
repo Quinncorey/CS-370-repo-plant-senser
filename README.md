@@ -5,7 +5,7 @@ temperature and humidity, and tells the owner when the pot will need water,
 and why, through a status LED, a home-network dashboard and `plantctl`.
 Why it exists: PROBLEM.md. How it works: DESIGN.md. Results: EVALUATION.md.
 
-## Status (2026-12-04): read this first
+## Status (2026-12-07): read this first
 - Done and tested on the lab machine (synthesized and replayed data):
   plant-store (crash-safe log, mechanism D), plant-sampler (I2C, the Pico over USB
   serial `-U`, button, `-S` synthesized mode, `-R` replay of a recording),
@@ -43,7 +43,7 @@ the button and LED stay on the Pi.
 | BME280 (temp + humidity), on a ~20 cm cable away from the boards' heat | Pico I2C0: SDA GP4, SCL GP5, address 0x76 |
 | Push button "I watered it" | Pi GPIO27 and GND |
 | Status LED | Pi GPIO17 (pin 11) -> ~330 ohm -> LED -> GND (pin 9) |
-| Relay + pump (optional, may be dropped) | Pi GPIO22 |
+| Relay + pump | not built: out of scope (decided 2026-12-02); GPIO22 left free |
 
 The ADS1115 is not used in this build. The sampler's I2C path (`-I`, without `-U`)
 still works for a probe and BME280 wired straight to the Pi's bus.
@@ -64,7 +64,7 @@ the Pi's bus. Larry's Pi 5 has lines 17 and 27 on gpiochip0 (54 lines).
 If the chip with lines 17 and 27 isn't `/dev/gpiochip0`, add `-G /dev/gpiochipN`
 to plant-sampler and `-g /dev/gpiochipN` to plant-ui everywhere below.
 
-## 3. Build and test  [lab: 2026-11-14]
+## 3. Build and test  [lab: 2026-12-07, test + asan 30/30]
 From `plantmon/`:
 
     make             # all daemons into build/bin/
@@ -200,13 +200,16 @@ The speed reached varies by run (661-688x seen on the lab machine).
 After REPLAY_DONE the sampler stays up and idle, so the supervisor doesn't restart
 it and play the file again. Stop and clean up as in step 5.
 
-Until plant-analyzer exists, the dashboard still shows the fake analyzer's FAKE
-state, not the replayed numbers. The store also logs `MQ_FULL ... [REPLAY]` lines
-(the analyzer isn't reading), because nothing reads its queue. Both go away with the real analyzer.
+This example uses the fake analyzer, so the dashboard shows its FAKE state, not
+the replayed numbers, and the store logs `MQ_FULL ... [REPLAY]` lines because
+nothing reads its queue. To forecast from the replay, run `plant-analyzer` in the
+fake's place (`plant-analyzer [-d logdir] [-q mqname] [-s socket] [-c plants.db]`)
+**[not yet run from this README]**.
 
 ## 5c. Full-pipeline check (FAKE analyzer)  [lab: 2026-11-19]
 The step 5 setup, run for an hour and watched: proves the daemons survive
-together, not that the forecast works (plant-analyzer isn't written).
+together, not that the forecast works (run before plant-analyzer existed; the
+2026-12-04 rerun with the real analyzer is EVALUATION.md #2).
 All data is FAKE (analyzer) and SYNTH (sampler).
 
     $B/fake_analyzer fa.sock water_soon+synth sleep:120000 ok+synth sleep:120000 ... &
@@ -225,8 +228,8 @@ Result, 1 h on the lab machine (HEAD a0fa0f3):
 - fds flat from t=300 to 3600 (supervisor 7, store 8, sampler 5, ui 8),
   RSS growth at most 8 KB
 - /status.json 60/60, 31 pushes over SSE, never ANALYZER_SILENT
-- every data line [SYNTH] or [FAKE]; 59 MQ_FULL lines (expected: nothing
-  reads the queue yet)
+- every data line [SYNTH] or [FAKE]; 59 MQ_FULL lines (expected: the fake
+  analyzer doesn't read the queue)
 The one unlabeled record is the store's BOOT event: the store really started.
 
 ## 6. Install on the Pi  [Pi: not yet run]

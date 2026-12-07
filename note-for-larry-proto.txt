@@ -1,9 +1,12 @@
 Note for Larry: two proto.h questions from the UI side
 
-STATUS 2026-12-04: both answered by Larry on 2026-12-02 (PROMPTLOG). 1: the analyzer
-pushes an EVENT on every button press (8a2d37e). 2: Larry picked (b), the UI stays
-SILENT after a reconnect until a PERIODIC or EVENT arrives; waiting on Quinn's OK and
-the plant-ui change (to_do.txt "FOR QUINN").
+STATUS 2026-12-07: both answered by Larry on 2026-12-02 (PROMPTLOG). 1: the analyzer
+pushes an EVENT on every button press (8a2d37e). proto.h line 42 says so, but the
+PM_PUSH_EVENT comment at line 76 still says only "state changed": Larry, please fix
+that line (contract, Quinn reviews). 2: Larry picked (b), the UI stays SILENT after a
+reconnect until a PERIODIC or EVENT arrives; still waiting on Quinn's OK, the proto.h
+comment and the plant-ui change (plant-ui clears silent on any push today). Both in
+to_do.txt "FOR QUINN"; settle before the soak.
 From Quinn, 2026-11-08. proto.h is a cross-boundary contract and it's in your analysis
 area, so nothing here is edited. These are questions for you to decide; whatever you
 pick, the UI will follow it.

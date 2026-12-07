@@ -1,10 +1,13 @@
 # Handoff for Larry
 From Quinn, 2026-11-19. Everything you need to pick up your part, in order.
 
-> Status 2026-12-04: kept as a record. Sections 1-3 are done (analyzer A1-A6 merged
+> Status 2026-12-07: kept as a record. Sections 1-5 are done (analyzer A1-A6 merged
 > 2026-12-02; Larry took the plumbing and soak recording; the proto.h decisions are
-> answered in note-for-larry-proto.txt). The Pi works and the sensors are on a Pico 2 W
-> (README). What's left is in to_do.txt.
+> answered in note-for-larry-proto.txt; reviews logged both ways in PROMPTLOG.md; the
+> Pi 5 boots and the sensors are on a Pico 2 W, README). The 2026-12-09 deadline in
+> section 6 no longer applies. What's left for Larry is in to_do.txt: "Larry (needs
+> doing by Larry)", the ON-PI CHECKLIST, the PROMPTLOG modified-diff episode and
+> REFLECTION-larry.md.
 Nothing in your area (analyzer/, proto.h) has been edited; these are pointers.
 
 ## Where the project is

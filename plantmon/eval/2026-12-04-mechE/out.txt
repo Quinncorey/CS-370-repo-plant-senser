@@ -1,0 +1,18 @@
+mechanism E comparison [off-Pi] [stand-in child: sleep infinity]
+date 2026-12-04T17:21:00-07:00  host damascus  systemd 252 (252-67.el9_8.4.alma.1)
+unit: Restart=on-failure RestartSec=2s (as systemd/plantmon.service)
+Running as unit: plantmon-mechE-2309234.service
+
+kill -9: ms until systemd has a new MainPID
+  kill 1: old=2309247 new=2309367 restart_ms=2025
+  kill 2: old=2309367 new=2309526 restart_ms=2042
+  kill 3: old=2309526 new=2309655 restart_ms=2077
+  kill 4: old=2309655 new=2309768 restart_ms=2026
+  kill 5: old=2309768 new=2309870 restart_ms=2068
+
+SIGSTOP: watched 60 s each; did systemd restart it?
+  stop 1: pid=2309870 after 60s: MainPID=2309870 NRestarts=5->5 ActiveState=active proc_state=T
+  stop 2: pid=2309870 after 60s: MainPID=2309870 NRestarts=5->5 ActiveState=active proc_state=T
+  stop 3: pid=2309870 after 60s: MainPID=2309870 NRestarts=5->5 ActiveState=active proc_state=T
+  stop 4: pid=2309870 after 60s: MainPID=2309870 NRestarts=5->5 ActiveState=active proc_state=T
+  stop 5: pid=2309870 after 60s: MainPID=2309870 NRestarts=5->5 ActiveState=active proc_state=T

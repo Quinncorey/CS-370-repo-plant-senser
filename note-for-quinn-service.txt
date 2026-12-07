@@ -1,7 +1,8 @@
 Note for Quinn: plantmon.service change needed before the 48 h soak
 
-STATUS 2026-12-04 (later the same day): the ExecStart change below is merged (PR #40:
-analyzer added, sampler -U /dev/ttyACM0). Still open for you:
+STATUS 2026-12-04 (later the same day; rechecked 2026-12-07, nothing below has changed):
+the ExecStart change below is merged (PR #40: analyzer added, sampler -U /dev/ttyACM0).
+Still open for you:
   - (a) below: swap /dev/ttyACM0 for the /dev/serial/by-id/ name once Larry pastes it.
   - New: should the sampler log the raw soil count? The plog keeps only the calibrated
     percent (cut off at 0/100 %), so a wrong calibration can't be undone after the
