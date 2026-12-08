@@ -1,0 +1,85 @@
+2026-12-06T11:42:45.030933-07:00 raspberrypi kernel: usb 1-1: USB disconnect, device number 2
+2026-12-06T13:08:40.298952-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-06T13:13:42.657740-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-06T13:13:42.658090-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-06T14:04:19.423085-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-06T19:23:05.374947-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-06T19:43:19.754944-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-06T21:04:17.242939-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-06T21:53:57.302934-07:00 raspberrypi kernel: usb 1-1: new full-speed USB device number 3 using xhci-hcd
+2026-12-06T21:53:57.458277-07:00 raspberrypi kernel: usb 1-1: New USB device found, idVendor=413c, idProduct=4503, bcdDevice= 2.40
+2026-12-06T21:53:57.458600-07:00 raspberrypi kernel: usb 1-1: New USB device strings: Mfr=1, Product=2, SerialNumber=0
+2026-12-06T21:53:57.458760-07:00 raspberrypi kernel: usb 1-1: Product: Dell Universal Receiver
+2026-12-06T21:53:57.458895-07:00 raspberrypi kernel: usb 1-1: Manufacturer: Dell Computer Corp
+2026-12-06T21:53:57.482928-07:00 raspberrypi kernel: input: Dell Computer Corp Dell Universal Receiver as /devices/platform/axi/1000120000.pcie/1f00200000.usb/xhci-hcd.0/usb1/1-1/1-1:1.0/0003:413C:4503.0004/input/input9
+2026-12-06T21:53:57.514934-07:00 raspberrypi kernel: hid-generic 0003:413C:4503.0004: input,hidraw0: USB HID v1.11 Keyboard [Dell Computer Corp Dell Universal Receiver] on usb-xhci-hcd.0-1/input0
+2026-12-06T21:53:57.531618-07:00 raspberrypi kernel: input: Dell Computer Corp Dell Universal Receiver Mouse as /devices/platform/axi/1000120000.pcie/1f00200000.usb/xhci-hcd.0/usb1/1-1/1-1:1.1/0003:413C:4503.0005/input/input10
+2026-12-06T21:53:57.531667-07:00 raspberrypi kernel: input: Dell Computer Corp Dell Universal Receiver Consumer Control as /devices/platform/axi/1000120000.pcie/1f00200000.usb/xhci-hcd.0/usb1/1-1/1-1:1.1/0003:413C:4503.0005/input/input11
+2026-12-06T21:53:57.531805-07:00 raspberrypi kernel: input: Dell Computer Corp Dell Universal Receiver System Control as /devices/platform/axi/1000120000.pcie/1f00200000.usb/xhci-hcd.0/usb1/1-1/1-1:1.1/0003:413C:4503.0005/input/input12
+2026-12-06T21:53:57.531980-07:00 raspberrypi kernel: hid-generic 0003:413C:4503.0005: input,hidraw1: USB HID v1.11 Mouse [Dell Computer Corp Dell Universal Receiver] on usb-xhci-hcd.0-1/input1
+2026-12-06T21:53:57.538938-07:00 raspberrypi kernel: hid-generic 0003:413C:4503.0006: hiddev96,hidraw2: USB HID v1.11 Device [Dell Computer Corp Dell Universal Receiver] on usb-xhci-hcd.0-1/input2
+2026-12-06T21:58:16.974401-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-06T21:58:16.974704-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-06T21:58:16.974870-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-06T21:58:16.975055-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-06T21:58:16.975212-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-06T21:58:16.975361-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-06T21:58:16.975508-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-06T23:09:09.255015-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-07T01:15:39.518944-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-07T01:25:45.874943-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-07T02:01:12.258940-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-07T09:58:17.989296-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-07T09:58:17.989549-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-07T09:58:17.989707-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-07T09:58:17.989858-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-07T10:47:26.169002-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-07T11:07:40.546943-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-07T12:18:30.026946-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-07T15:35:49.750944-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-07T17:57:30.358943-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-07T18:19:16.538933-07:00 raspberrypi kernel: usb 1-1: USB disconnect, device number 3
+2026-12-07T18:22:36.740477-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-07T18:22:36.740767-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-07T18:22:36.740925-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-07T18:22:36.741070-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-07T18:22:36.741210-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-07T21:49:35.242930-07:00 raspberrypi kernel: usb 1-1: new full-speed USB device number 4 using xhci-hcd
+2026-12-07T21:49:35.398351-07:00 raspberrypi kernel: usb 1-1: New USB device found, idVendor=413c, idProduct=4503, bcdDevice= 2.40
+2026-12-07T21:49:35.398666-07:00 raspberrypi kernel: usb 1-1: New USB device strings: Mfr=1, Product=2, SerialNumber=0
+2026-12-07T21:49:35.398829-07:00 raspberrypi kernel: usb 1-1: Product: Dell Universal Receiver
+2026-12-07T21:49:35.398987-07:00 raspberrypi kernel: usb 1-1: Manufacturer: Dell Computer Corp
+2026-12-07T21:49:35.426928-07:00 raspberrypi kernel: input: Dell Computer Corp Dell Universal Receiver as /devices/platform/axi/1000120000.pcie/1f00200000.usb/xhci-hcd.0/usb1/1-1/1-1:1.0/0003:413C:4503.0007/input/input13
+2026-12-07T21:49:35.458924-07:00 raspberrypi kernel: hid-generic 0003:413C:4503.0007: input,hidraw0: USB HID v1.11 Keyboard [Dell Computer Corp Dell Universal Receiver] on usb-xhci-hcd.0-1/input0
+2026-12-07T21:49:35.464445-07:00 raspberrypi kernel: usbhid 1-1:1.1: can't add hid device: -71
+2026-12-07T21:49:35.464732-07:00 raspberrypi kernel: usbhid 1-1:1.1: probe with driver usbhid failed with error -71
+2026-12-07T21:49:35.474435-07:00 raspberrypi kernel: usbhid 1-1:1.2: can't add hid device: -71
+2026-12-07T21:49:35.474642-07:00 raspberrypi kernel: usbhid 1-1:1.2: probe with driver usbhid failed with error -71
+2026-12-07T21:49:36.074930-07:00 raspberrypi kernel: usb 1-1: USB disconnect, device number 4
+2026-12-07T21:49:36.438930-07:00 raspberrypi kernel: usb 1-1: new full-speed USB device number 5 using xhci-hcd
+2026-12-07T21:49:36.598419-07:00 raspberrypi kernel: usb 1-1: New USB device found, idVendor=413c, idProduct=4503, bcdDevice= 2.40
+2026-12-07T21:49:36.598756-07:00 raspberrypi kernel: usb 1-1: New USB device strings: Mfr=1, Product=2, SerialNumber=0
+2026-12-07T21:49:36.598930-07:00 raspberrypi kernel: usb 1-1: Product: Dell Universal Receiver
+2026-12-07T21:49:36.599070-07:00 raspberrypi kernel: usb 1-1: Manufacturer: Dell Computer Corp
+2026-12-07T21:49:36.626924-07:00 raspberrypi kernel: input: Dell Computer Corp Dell Universal Receiver as /devices/platform/axi/1000120000.pcie/1f00200000.usb/xhci-hcd.0/usb1/1-1/1-1:1.0/0003:413C:4503.0008/input/input14
+2026-12-07T21:49:36.658925-07:00 raspberrypi kernel: hid-generic 0003:413C:4503.0008: input,hidraw0: USB HID v1.11 Keyboard [Dell Computer Corp Dell Universal Receiver] on usb-xhci-hcd.0-1/input0
+2026-12-07T21:49:36.672568-07:00 raspberrypi kernel: input: Dell Computer Corp Dell Universal Receiver Mouse as /devices/platform/axi/1000120000.pcie/1f00200000.usb/xhci-hcd.0/usb1/1-1/1-1:1.1/0003:413C:4503.0009/input/input15
+2026-12-07T21:49:36.672605-07:00 raspberrypi kernel: input: Dell Computer Corp Dell Universal Receiver Consumer Control as /devices/platform/axi/1000120000.pcie/1f00200000.usb/xhci-hcd.0/usb1/1-1/1-1:1.1/0003:413C:4503.0009/input/input16
+2026-12-07T21:49:36.672639-07:00 raspberrypi kernel: input: Dell Computer Corp Dell Universal Receiver System Control as /devices/platform/axi/1000120000.pcie/1f00200000.usb/xhci-hcd.0/usb1/1-1/1-1:1.1/0003:413C:4503.0009/input/input17
+2026-12-07T21:49:36.672718-07:00 raspberrypi kernel: hid-generic 0003:413C:4503.0009: input,hidraw1: USB HID v1.11 Mouse [Dell Computer Corp Dell Universal Receiver] on usb-xhci-hcd.0-1/input1
+2026-12-07T21:49:36.678927-07:00 raspberrypi kernel: hid-generic 0003:413C:4503.000A: hiddev96,hidraw2: USB HID v1.11 Device [Dell Computer Corp Dell Universal Receiver] on usb-xhci-hcd.0-1/input2
+2026-12-07T21:50:13.854929-07:00 raspberrypi kernel: usb 1-1: USB disconnect, device number 5
+2026-12-07T22:05:17.435345-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-07T22:40:42.166946-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-08T00:32:00.398974-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-08T00:57:18.779082-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-08T02:46:38.821565-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-08T02:46:38.821846-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-08T02:46:38.822016-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-08T02:46:38.822171-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_del_pmksa: Cache entry not found
+2026-12-08T03:18:59.386965-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-08T03:29:07.388305-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-08T04:04:32.122952-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-08T05:10:19.266942-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-08T05:15:21.622940-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16
+2026-12-08T05:40:40.018941-07:00 raspberrypi kernel: ieee80211 phy0: brcmf_cfg80211_set_pmksa: Too many PMKSA entries cached 16

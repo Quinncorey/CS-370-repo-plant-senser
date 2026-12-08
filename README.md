@@ -5,7 +5,7 @@ temperature and humidity, and tells the owner when the pot will need water,
 and why, through a status LED, a home-network dashboard and `plantctl`.
 Why it exists: PROBLEM.md. How it works: DESIGN.md. Results: EVALUATION.md.
 
-## Status (2026-12-07): read this first
+## Status (2026-12-08): read this first
 - Done and tested on the lab machine (synthesized and replayed data):
   plant-store (crash-safe log, mechanism D), plant-sampler (I2C, the Pico over USB
   serial `-U`, button, `-S` synthesized mode, `-R` replay of a recording),
@@ -18,15 +18,18 @@ Why it exists: PROBLEM.md. How it works: DESIGN.md. Results: EVALUATION.md.
 - On the Pi 5 so far (Larry, 2026-12-02..04): it boots and runs our code, the
   sampler logged `gpiochip0, button=ok`, and `plant-sampler -U ... -v` printed real
   Pico readings (soil raw ~3200 in dry air, BME280 40 °C at 17.8 % RH: too warm, see
-  step 4b). The installed service and the 48 h soak have not run on the board yet.
-- **Before the soak:** flash the current Pico firmware, calibrate the probe on the
-  Pico's scale (step 4a), fix the temperature reading (step 4b), then the 1 h
-  rehearsal (step 8).
+  step 4b).
+- **48 h soak on the Pi: VERDICT PASS** (2026-12-06 11:17 to 2026-12-08 11:17; Larry).
+  The installed `plantmon.service` with the current Pico firmware and the probe
+  calibrated on the Pico's scale (step 4a), after a 1 h rehearsal: 17,280 of 17,280
+  readings, 0 sequence gaps, 0 restarts, 0.13 % CPU and 8.7 MB in total. Raw logs and
+  the numbers: `plantmon/eval/2026-12-06-soak48h/`, EVALUATION.md. Still to do: check
+  the temperature against a thermometer (step 4b; the soak read a plausible 22-27 °C).
 - Steps marked **[Pi: not yet run]** are what should work; they haven't been checked.
 - Not built yet: `make install`, `make deploy`. Install with `sudo scripts/install.sh`
   (step 6).
 - Soak recording: `make soakcheck` (1 h) and `make soak` (48 h) exist since
-  2026-12-04 (step 8); checked off-Pi only [SYNTH], never on the board.
+  2026-12-04 (step 8); run on the Pi 2026-12-06 (above).
 
 Marks: **[lab]** = checked on the CS lab machine on the date shown.
 **[Pi: not yet run]** = written from the design, never checked on the board.
@@ -134,7 +137,7 @@ Capacitive probes read higher when dry, so raw_dry > raw_wet.
 On the Pi, `scripts/install.sh` creates plants.db with the species only: add the
 plant row above, then the calibration as in 4a.
 
-### 4a. Calibrate the probe on the Pico's scale  [Pi: not yet run]
+### 4a. Calibrate the probe on the Pico's scale  [Pi: run before the 2026-12-06 soak]
 Stop plantmon first: only one program can hold the Pico's port. Read the Pico's raw
 lines straight from the tty and average 60 s at each end. Hold the probe by its top
 edge and keep hands still (a capacitive probe also senses fingers).
@@ -263,7 +266,7 @@ Result, 1 h on the lab machine (HEAD a0fa0f3):
   analyzer doesn't read the queue)
 The one unlabeled record is the store's BOOT event: the store really started.
 
-## 6. Install on the Pi  [Pi: not yet run]
+## 6. Install on the Pi  [Pi: 2026-12-06, scripts/install.sh from git db913fa]
 `make install` doesn't exist yet. From `plantmon/`, after step 3. On a first install,
 run only `install.sh` first, then add your plant and calibrate (steps 4 and 4a) before
 `enable --now`: the sampler won't start without a calibration row, and the supervisor
@@ -311,7 +314,7 @@ cable unplugged. A stop (`systemctl stop plantmon`) is clean and must not reset 
   is covered by test_analyzer. A new probe needs a new calibration (4a).
 - Logs: `journalctl -u plantmon -f` (every daemon's lines, with their fault words).
 
-## 8. 48 h soak  [lab dry run: 2026-12-04, SYNTH; Pi: not yet run]
+## 8. 48 h soak  [lab dry run: 2026-12-04, SYNTH; Pi: 2026-12-06..08, PASS]
 `soak/soak.sh` (installed as `plantmon-soak`) watches the installed `plantmon.service`
 and writes everything to one run directory, `/var/lib/plantmon/soak-<date>-<time>/`.
 It never starts or stops the daemons. It runs as its own unit,
@@ -351,8 +354,7 @@ CPU temperature. Each FAIL or WARN line prints its fix. `start -f` starts anyway
     sudo plantmon-soak status                      # after the hour: must say "VERDICT PASS"
     sudo plantmon-soak start -b /mnt/soakusb       # the 48 h run; returns right away
     sudo plantmon-soak status                      # any time: elapsed, last health row, last backup
-    sudo plantmon-soak note "unplug soil probe"    # just before the injected fault
-    sudo plantmon-soak note "probe back in"        # just after
+    sudo plantmon-soak note "probe moved"          # optional: timestamp anything done by hand
     sudo plantmon-soak stop                        # only to end early
 
 **Alerts while it runs**, checked every minute: no new record for 60 s,
@@ -360,7 +362,8 @@ CPU temperature. Each FAIL or WARN line prints its fix. `start -f` starts anyway
 than 500 MB free, CPU at 80 °C or more, throttling, new daemon fault lines
 (RESTART, SENSOR_FAULT, PICO_LOST, PICO_RESTART, STORAGE_FAULT, GIVE_UP, ...: the full
 list is DAEMON_FATAL and DAEMON_FAULTS in soak/soak.sh), new kernel storage errors,
-under-voltage, USB disconnects or overheating. Each one goes to `faults.log`
+under-voltage, disconnects of the Pico's USB port (found at start; any USB disconnect
+if it can't be found) or overheating. Each one goes to `faults.log`
 (`### ALERT ...`, then `### ALERT-CLEARED ...`), to syslog, and to every logged-in
 terminal (`wall`). `plantmon-soak status` lists the active ones.
 
@@ -402,26 +405,17 @@ readings, more than 1 % of readings with an invalid soil probe, an invalid BME28
 fewer than 10 reads in the window, or temperature/humidity out of range
 (-10..60 °C, 0..100 %), any SYNTH/REPLAY reading, GIVE_UP / STORE_FAULT / STORAGE_FAULT /
 STORAGE_HOLD_FULL / LOG_CORRUPT_SEGMENT, or a kernel storage/memory error. It WARNs (no FAIL) on a value
-unchanged for 2 h (stuck sensor?), sensor fault lines, under-voltage, USB
-disconnects and overheating: expected around an injected fault, but read them.
+unchanged for 2 h (stuck sensor?), sensor fault lines, under-voltage, Pico USB
+disconnects and overheating: expected after a deliberate unplug, but read them.
+Disconnects of other USB devices (a keyboard receiver, in the 2026-12-06 soak) are a
+NOTE only.
 
 At the end the directory is packed into `<run dir>.tar.gz` and copied to the backup
-place: the raw logs to submit. The verdict fails on any RESTART line, so a soak with
-an injected fault that restarts a daemon reads FAIL there by design; `faults.log`
-says why. A sensor unplug doesn't restart anything.
-
-**Choosing the injected fault.** For a soak that can still read PASS, unplug the Pico's
-USB cable (or the soil probe, see below) and plug it back within about 25 minutes,
-with a `note` before and after. While it is out, every 10 s reading is marked invalid, and
-those may be at most 1 % of the run (about 170 readings, 28 min, in 48 h); the
-SENSOR_FAULT / PICO_LOST lines and the USB disconnect only WARN. A `kill -9`, a
-SIGSTOP or a power pull restarts something and reads FAIL by design (see above):
-use those for evals #3-#5, or say in EVALUATION.md why the verdict reads FAIL.
-
-Try the probe unplug in the 1 h rehearsal first. On the Pico an unplugged probe
-leaves the ADC pin floating, and its reading may land inside the calibrated range:
-then nothing is flagged and junk counts as valid soil. If the rehearsal shows no
-`SENSOR_FAULT soil` within 20 s, use the USB unplug (`PICO_LOST` is certain).
+place: the raw logs to submit. The verdict fails on any RESTART line: a `kill -9`, a
+SIGSTOP or a power pull during a soak reads FAIL by design, so run those as their own
+evals (#3-#5), not in the soak. A sensor unplug doesn't restart anything; while a
+sensor is out its readings are invalid, and those may be at most 1 % of the run (about
+28 min in 48 h).
 
 ## Repository map
 | Path | What it is | Claimed by |

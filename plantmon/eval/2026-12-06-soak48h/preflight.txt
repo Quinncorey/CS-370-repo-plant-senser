@@ -1,0 +1,21 @@
+preflight 2026-12-06T11:17:46.356-0700: unit=plantmon log=/var/lib/plantmon/log backup=none duration=48h 0m
+  [OK  ] running as root
+  [OK  ] plog_count and plog_dump found
+  [OK  ] pidstat installed
+  [OK  ] plantmon-soak.service installed (restarts the recorder, resumes after reboot)
+  [OK  ] journal is persistent (journal-full.log can cover reboots)
+  [OK  ] plantmon active for 7h 30m
+  [OK  ] no fault lines from the daemons in the last 10 min
+  [OK  ] the sampler reads the Pico on /dev/ttyACM0
+  [OK  ] plant-analyzer running
+  [OK  ] log written 2 s ago
+  [OK  ] newest reading valid: soil 40.09 %, 26.70 C, 21.49 % RH
+  [OK  ] clock synced
+  [OK  ] sleep disabled (sleep.target masked)
+  [WARN] no backup place (-b): the only copy will be on this SD card
+         fix: README step 8: mount a USB stick, add -b /mnt/soakusb
+  [OK  ] 13108 MB free for /var/lib/plantmon
+  [OK  ] no under-voltage warnings since boot
+  [OK  ] never throttled since boot (get_throttled=0x0)
+  [OK  ] CPU at 47 C
+preflight: 0 FAIL, 1 WARN -> GO

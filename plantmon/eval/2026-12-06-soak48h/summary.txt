@@ -1,0 +1,77 @@
+source: soak-2026-12-06-1117.tar.gz (soak-2026-12-06-1117)
+
+== verdict.txt
+elapsed_s=172802 (48h 0m) planned_s=172800 stopped_early=no
+PASS no seq jumps, gap records or bad records (plog_dump exit 0)
+PASS no RESTART lines
+PASS aggregates 17280 >= 99 % of 17280
+PASS soil probe invalid (flat, out of calibrated range or missing): 0 of 17280 readings (0.00 %, limit 1 %)
+PASS BME280 invalid (missing): 0 of 17280 readings (0.00 %, limit 1 %)
+PASS windows with fewer than 10 reads: 0 of 17280 readings (0.00 %, limit 1 %)
+PASS temperature/humidity outside -10..60 C / 0..100 %: 0 of 17280 readings (0.00 %, limit 1 %)
+PASS soil value never unchanged for 2h 0m (longest 0h 3m)
+PASS temperature/humidity never unchanged for 2h 0m (longest 0h 0m)
+PASS no GIVE_UP / STORE_FAULT / STORAGE_FAULT / STORAGE_HOLD_FULL / LOG_CORRUPT_SEGMENT lines
+PASS no sensor or daemon fault lines (SENSOR_FAULT PICO_LOST PICO_GAP PICO_RESTART PICO_BAD_LINES ADC_TIMEOUT I2C_BUS_STUCK TICK_MISSED T2_BEHIND RING_FULL BUTTON_EVENTS_LOST CALIBRATION_MISSING SEQ_GAP LOG_UNREADABLE MQ_BAD ANALYZER_SILENT ANALYZER_UNREACHABLE BAD_BEAT STOP_TIMEOUT)
+PASS no kernel storage/memory errors
+PASS no under-voltage
+WARN 4 USB disconnect(s) (the Pico? expected if it was unplugged on purpose)
+PASS no overheating or throttling messages
+NOTE 3 alert(s) raised during the run (faults.log)
+VERDICT PASS
+
+== #2 data loss (plog_dump.txt: the soak window; plog_count.txt: whole log)
+plog_dump: rows=17280 aggs=17280 events=0 gap_recs=0 gap_lost=0 first_seq=2701 last_seq=19980 jumps=0 jump_missing=0 iter_bad=0 no_wall=0 wall_span_s=172790
+records=19981 aggs=19980 events=1 gap_recs=0 gap_lost=0 first_seq=0 last_seq=19980 jumps=0 jump_missing=0 synth=0 replay=0 fsck_records=19981 corrupt_segments=0 iter_bad=0
+
+== #8 storage growth (health.csv plog_bytes, first row to last)
+plog 86480 -> 639313 B over 172763 s = 276.5 KB/day (target <= 350 KB/day)
+disk free 13423344 -> 13326120 KB
+
+== Pi health (health.csv, 2878 rows)
+CPU temp 41.4..50.1 C, load1 max 1.00, throttled ['0x0'], restarts ['0'], service ['active']
+
+== #9 resource use (pidstat.log, every 10 s; %CPU of one core)
+plant-analyzer   samples 17280  pids 1  mean %CPU 0.009  max 0.2  RSS 3104..3104 KB (max 3104)
+plant-sampler    samples 17280  pids 1  mean %CPU 0.012  max 0.2  RSS 2592..2592 KB (max 2592)
+plant-store      samples 17280  pids 1  mean %CPU 0.018  max 0.2  RSS 1104..1104 KB (max 1104)
+plant-superviso  samples 17280  pids 1  mean %CPU 0.006  max 0.2  RSS 1072..1072 KB (max 1072)
+plant-ui         samples 17280  pids 1  mean %CPU 0.089  max 0.3  RSS 1024..1024 KB (max 1024)
+total mean %CPU 0.134, worst 10 s 0.6 (target < 5 %); sum of max RSS 8.7 MB (target < 50 MB)
+
+== readings.csv (17280 rows, 2026-12-06T11:17:53-0700 .. 2026-12-08T11:17:43-0700)
+seq contiguous: True; mono_s steps: {10: 17279}
+reads per window n: {'10': 17280}; flags: {'-': 17280}; lost: {'-': 17280}
+soil_pct   min  40.01  max  51.36  mean  45.52
+spread_pct min   0.07  max  15.09  mean   0.28
+temp_c     min  21.70  max  27.53  mean  23.39
+rh_pct     min  20.04  max  25.27  mean  22.52
+
+== soil vs temperature, 4-hourly means (first 1 h skipped: probe moved)
+   1 h  soil 42.00 %  temp 25.70 C
+   5 h  soil 42.58 %  temp 24.03 C
+   9 h  soil 43.74 %  temp 23.78 C
+  13 h  soil 45.21 %  temp 23.81 C
+  17 h  soil 45.87 %  temp 23.24 C
+  21 h  soil 45.43 %  temp 22.90 C
+  25 h  soil 46.68 %  temp 23.35 C
+  29 h  soil 46.95 %  temp 22.41 C
+  33 h  soil 46.88 %  temp 22.14 C
+  37 h  soil 46.69 %  temp 22.73 C
+  41 h  soil 46.86 %  temp 23.19 C
+  45 h  soil 46.94 %  temp 23.08 C
+soil 42.00 -> 47.05 %, temp 25.70 -> 22.46 C, no watering logged
+correlation of hourly means soil~temp -0.85; of hour-to-hour changes -0.08
+
+== analyzer and UI events (journal-full.log)
+line kinds: {'plant-analyzer: MODEL': 2880, 'plant-analyzer: STATE': 2, 'plant-ui: STATUS': 2, 'plant-ui: LED': 2, 'plant-analyzer: FIT_RESET': 1}
+  2026-12-06T11:19:04.691284 plant-analyzer: FIT_RESET reason=watering seq=2708
+  2026-12-06T11:19:04.691284 plant-analyzer: STATE from=OK to=NOT_READY reason=none soil=5136 ttt_s=-1
+  2026-12-06T14:19:04.396927 plant-analyzer: STATE from=NOT_READY to=OK reason=none soil=4210 ttt_s=160836
+
+== USB disconnects (kernel-full.log): which device
+  2026-12-06T11:42:45.030933 port 1-1 device 2: Dell Universal Receiver
+  2026-12-07T18:19:16.538933 port 1-1 device 3: Dell Universal Receiver
+  2026-12-07T21:49:36.074930 port 1-1 device 4: Dell Universal Receiver
+  2026-12-07T21:50:13.854929 port 1-1 device 5: Dell Universal Receiver
+vendor:product IDs seen: [('413c', '4503')] (the Pico is 2e8a; it never re-enumerated)
