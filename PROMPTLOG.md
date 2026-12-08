@@ -472,3 +472,35 @@
   down. Claude caught it while updating the docs and fixed it in README step 4b
   (`grep -oE 't=-?[0-9]+'`).
 - Transcript: transcripts/larry/M5/f009cac9-4df6-4a83-9625-ee009530ac55.jsonl.
+
+## 2026-12-06 to 2026-12-08: Larry's sessions: does the soak need an injected fault? (rejected change)
+- What I asked (2026-12-06, right after the 1 h rehearsal passed): "the verdict says
+  PASS, do I need to do the fault injection? I thought that was only for the demo."
+- What Claude said: yes. Its source was the TPD3 checklist copied into to_do.txt ("Run
+  on the Pi, real sensors, one injected fault"), not the handout itself, and it told me
+  to check the handout's wording. It suggested a Pico USB unplug as the fault, because
+  that always gives PICO_LOST, while a probe unplug might not be detected.
+- What I did: I started the soak without knowing if I had to inject a fault during the soak.
+The soak ran
+  2026-12-06 11:17 to 2026-12-08 11:17 with no fault: VERDICT PASS, 0 RESTART, no
+  PICO_* or SENSOR_FAULT lines.
+- Checking the source: on 2026-12-07 during the soak I asked our TA, Collin Conrad, who told us fault
+  injection during the soak was not required for our team. On 2026-12-08, in the
+  session that recorded the soak results, I asked Claude to show every place the repo
+  said the soak needed a fault, then had the requirement removed from README.md and
+  to_do.txt (cdd6317).
+- The rejected change: later the same day, in a fresh-context review against the
+  handout, Claude listed "the soak has no injected fault" as the top critical gap and
+  proposed a 48 h re-soak with a Pico unplug and a kill -9. I rejected it: there was no
+  time before the Dec 9 deadline, and the TA's ruling covers it. What we did instead was
+  state it openly in EVALUATION.md's soak section (no fault injected, the TA's ruling and
+  its date, and where the fault-injection evidence is instead).
+- What I took from it: Claude was not wrong about the handout. Section 3.4 does ask for
+  an injected fault. Its first answer came from our own copy of the rules, and its
+  later one from the handout, but neither knew what the TA had decided. For a rules
+  question, the person who sets the rules is the source, and the repo has to say what
+  was decided, so a grader reading the handout isn't surprised.
+- I would have checked if a fault injection was neccessary before starting the soak by checking with a TA earlier. Another thing I would have done is tell Claude to exclude data from our to_do.txt which has wrong data, and upload the term project document to replace it.
+- Transcripts: transcripts/larry/M5/7a888d5e-c92a-4800-953d-8d5f3bbcd780.jsonl (Dec 6),
+  e7cb0df0-42b7-494c-ae44-153c4e259ee5.jsonl (Dec 8, docs),
+  1dc18e30-2835-44d2-9842-642aa97ec0fe.jsonl (Dec 8, the rejected re-soak).
