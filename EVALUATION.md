@@ -223,6 +223,19 @@ WARN), so the tarball copied off the Pi is the second copy.
   10 s by the store's monotonic clock; every window had 10 of 10 reads; 0 invalid soil
   or BME280 readings; no SYNTH or REPLAY row; no daemon fault line, no RESTART, no
   kernel storage error, no under-voltage, no throttling.
+- **No fault was injected during this soak.** The TA (Collin Conrad) told us on
+  2026-12-07 that fault injection during the soak was not required for us. The 0 RESTART
+  and 0 PICO_*/SENSOR_FAULT lines therefore show a run with no faults, not detection and
+  recovery. Fault-injection evidence is in the Fault injection section above (off-Pi).
+- **Where the heartbeat evidence is.** The product logs no hourly line of its own with
+  RSS and counts. The recorder's files cover it for the whole run: `pidstat.log` (every
+  10 s: pid, %CPU and RSS of each `plant-*` daemon; one pid each for 48 h, so none
+  restarted), `health.csv` (every minute: log bytes, restarts, service state, CPU
+  temperature, throttling, load), and `plog_dump.txt` / `plog_count.txt` (cumulative
+  record counts). The service was started about 7.5 h before the soak (log seq 0-2700,
+  `meta.txt`), so its startup is before the soak window, which begins at seq 2701 with
+  the recorder's timestamped start in `meta.txt`. The run ended when the recorder's
+  48 h timer ran out, with the service still active, not with a shutdown.
 - **#2, #8, #9:** in the table above.
 - **USB disconnects:** `faults.log` has one `note` (the probe was moved at 11:19, the
   jump was not a watering) and three ALERTs for 4 USB disconnects. The verdict WARNs
