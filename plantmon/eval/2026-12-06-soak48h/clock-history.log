@@ -1,0 +1,4 @@
+2026-12-06T03:47:44.851980-07:00 raspberrypi plant-supervisor[2085]: plant-store: BOOT boot=1 clean=1 next_seq=0
+2026-12-06T03:47:44.889051-07:00 raspberrypi plant-supervisor[2085]: plant-store: CLOCK_SYNCED offset=1796554010 boot=1
+2026-12-06T03:58:31.269111-07:00 raspberrypi plant-supervisor[3890]: plant-store: BOOT boot=1 restart next_seq=65
+2026-12-06T03:58:31.311030-07:00 raspberrypi plant-supervisor[3890]: plant-store: CLOCK_SYNCED offset=1796554010 boot=1

@@ -1,5 +1,6 @@
 plant-senser: project to-do list, sorted by milestone
-(updated 2026-12-07 in Quinn's session, after merging Larry's and Quinn's copies. Rule from 2026-12-02: when an item is done, DELETE it; when part
+(updated 2026-12-07 in Quinn's session, after merging Larry's and Quinn's copies;
+2026-12-08 in Larry's session, after the 48 h soak. Rule from 2026-12-02: when an item is done, DELETE it; when part
 of one is done, rewrite it to say only what is left. The history is in git.)
 =====================================================================================
 Tags: [Q] Quinn  [L] Larry  [Both] shared  [?] unclaimed in the design doc
@@ -10,8 +11,9 @@ every milestone M1-M5.
 
 TPD3: FINAL SUBMISSION CHECKLIST  (added 2026-12-02, from the TPD3 handout)
 ---------------------------------------------------------------------------
-Status as of 2026-12-07: off-Pi work is green (30/30 test + asan, 2026-12-04, branch
-LarrySoakFixes, merged as PR #41). No evaluation number has come from the Pi yet.
+Status as of 2026-12-08: off-Pi work is green (30/30 test + asan, 2026-12-04, branch
+LarrySoakFixes, merged as PR #41). 48 h soak on the Pi 2026-12-06..08: VERDICT PASS
+(plantmon/eval/2026-12-06-soak48h; #2, #8, #9 in EVALUATION.md from the Pi).
 Size 2026-12-02 (git-tracked, raw lines incl. comments/blanks): C 15,552 (.c 14,423 +
 .h 1,129) = product 7,553 + tests 7,999; plus web 200, Makefile 272, scripts 131,
 SQL 70. Analyzer: built 2026-12-02 (A1-A6, branch LarryAnalyzer, 8 commits).
@@ -20,10 +22,10 @@ line a second over USB serial and plant-sampler -U reads it (merged 2026-12-04,
 plantmon/pico/). A bring-up run on the Pi read real values through -U (soil raw ~3200
 in dry air; BME280 40 C at 17.8 % RH, too warm). plantmon.service runs the analyzer
 and the sampler with -U since 2026-12-04.
-Next, in order: flash the firmware with the watchdog, calibrate (README 4a), fix the
-temperature (README 4b), install + run plantmon on the Pi, 1 h rehearsal, 48 h soak.
+Done on the Pi before the soak: firmware with the watchdog flashed, probe calibrated
+(README 4a), installed, 1 h rehearsal. Left on the Pi: temperature vs a thermometer
+(README 4b) and the on-board evals below.
 Due date: Wednesday 2026-12-09, 8:00 pm. Demo: Friday 2026-12-11, 12:20 pm.
-Critical path: calibration + temperature -> rehearsal -> 48 h soak -> EVALUATION.md numbers.
 
 Group files:
 [ ] Repo: keep it unsquashed through submission (no squash merges). Count 2026-12-07:
@@ -53,8 +55,6 @@ Group files:
     [ ] Timing, idle AND loaded (stress-ng on all 4 cores), on the Pi: #1 tick jitter
         (24 h, real sensors) and #7 button -> dashboard (the analyzer pushes an EVENT
         on every press since 2026-12-02).
-    [ ] CPU and RSS per process on the Pi: idle, and throughout the 48 h soak
-        (pidstat -u -r 10 s). Off-Pi rerun with the analyzer done 2026-12-04 (#9).
     [ ] One domain-specific metric: forecast accuracy (predicted vs actual time to
         threshold). Needs one real drying cycle. Fallback: replay error, scored over a
         whole replay from the MODEL lines (so far only two end-of-run plantctl spot checks
@@ -63,15 +63,6 @@ Group files:
         sensor unplugs (#6) and power pulls (#3) on the Pi.
     [ ] Mechanism D on the Pi's microSD: rerun eval/2026-12-04-mechD/run.sh, and
         bench_plog -D mmcblk0 on an idle Pi for sectors written (flash wear).
-    [ ] Evaluation limitations (section exists; update after the soak).
-[ ] Proof of the 48 h soak: raw timestamped logs covering 48 h (or a timelapse).
-    Run on the Pi, real sensors, one injected fault. Leave margin to run it twice:
-    start no later than ~5 days before the due date. Recorder built 2026-12-04
-    (`make soak`, soak/soak.sh, README step 8); the tarball it writes is the proof.
-    Fault words (2026-12-04): the verdict now also fails on STORAGE_FAULT /
-    STORAGE_HOLD_FULL and warns on PICO_GAP/RESTART/BAD_LINES, SEQ_GAP, ANALYZER_SILENT
-    and others. If plant-ui logs ANALYZER_UNREACHABLE at service start, wait 10 min
-    after starting plantmon before the preflight (it refuses on fault lines < 10 min old).
 
 Per-partner files (Quinn AND Larry, each):
 [ ] PROMPTLOG.md, 6-10 annotated episodes, including:
@@ -102,19 +93,15 @@ Per-partner files (Quinn AND Larry, each):
     c39a06c2 only if that session was continued).
 
 Larry (needs doing by Larry; Quinn can't on the board):
-[ ] Build and flash the Pico firmware with the watchdog + I2C timeouts (6516e59; it has
-    never been compiled: no Pico SDK in the lab). Check PM1 lines still arrive
-    (pico/README step 2). Optional check: hold the BME280's SDA to GND for a few s,
+[ ] Optional check of the flashed firmware: hold the BME280's SDA to GND for a few s,
     the lines must go on with t=- rh=- (I2C timeout), not stop.
-[ ] Calibrate the probe on the Pico's 0..4095 scale (README 4a); keep dry.txt/wet.txt.
+[ ] Soil reading rose 42 -> 47 % over the 48 h soak with no watering while the air
+    cooled 25.7 -> 22.5 C (eval/2026-12-06-soak48h/summary.txt). Temperature drift of
+    the probe, or settling after it was moved? Check before the demo: a drying pot
+    should read falling, and the forecast depends on it.
 [ ] Temperature: move the BME280 away from the boards, compare with a thermometer
     (README 4b). Target +/- 1 C. Offset in firmware only if a steady error remains.
-[ ] 1 h rehearsal: VERDICT PASS, windows with < 10 reads well under 1 %, no
-    SENSOR_FAULT soil reason=flat. Try the probe unplug: if no SENSOR_FAULT soil
-    within 20 s (floating ADC pin), inject a Pico USB unplug in the soak instead.
 [ ] ON-PI CHECKLIST (below), hardware bring-up evidence into the repo.
-[ ] Start the 48 h soak (`sudo make soak`; `soak/soak.sh note` before the fault);
-    send the soak-*.tar.gz.
 
 Quinn, doable now off-Pi:
 [ ] plantmon.service: replace -U /dev/ttyACM0 with the /dev/serial/by-id/ name once
@@ -158,8 +145,7 @@ Build, config, deploy  [L drafts, Q reviews]
 [ ] Mark each command "real" in CLAUDE.md once it exists.
 
 Integration:
-[ ] make soakcheck (1 h) on the Pi. Target exists (2026-12-04, dry-run off-Pi only).
-    The 1 h off-Pi pipeline with the real analyzer passed 2026-12-04 (EVALUATION.md #2).
+(make soakcheck ran on the Pi as the 1 h rehearsal before the 2026-12-06 soak.)
     Known: lines from different daemons can interleave on the shared stderr.
     Supervisor -c splits on spaces: a checkout under a path with a space (e.g.
     "term project") breaks hand runs; the installed /usr/local/bin paths are fine.
@@ -170,8 +156,6 @@ M5 (Week 15): FINAL SUBMISSION  (the TPD3 checklist at the top has the rest)
 Soak and evaluation:
 [ ] Demo: every replayed or synthesized result is labeled (logs and reports checked
     2026-12-02; the demo is left, check it at the rehearsal).
-[ ] Re-read the plog size after a day of the real soak (KB/day was ticked on SYNTH data,
-    276.5 KB/day, 2026-11-19).
 [ ] EVALUATION.md limitations section closes the loop on the constraints table
     (soil probe, plant thresholds, test duration, no RTC, Pi heat, no UPS, watering
     detection, optional actuator, pressure).
@@ -295,7 +279,6 @@ C. Dashboard on :8080 (plant-ui)
     already covers the rule with 36 addresses; this is the real-world check.
 
 From M5 (final submission):
-[ ] 48 h soak with an injected fault; raw, unedited logs. Leave margin to run it twice.
 [ ] Evaluation plan from the M2 doc, with its targets:
     #1  sampling rate and jitter: mean 1.00 Hz +/- 1%, p99 interval within 1 s +/- 50 ms
         (24 h; timestamps from sampler T1 CLOCK_MONOTONIC, ruling 1)

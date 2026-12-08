@@ -1,0 +1,1 @@
+records=19981 aggs=19980 events=1 gap_recs=0 gap_lost=0 first_seq=0 last_seq=19980 jumps=0 jump_missing=0 synth=0 replay=0 fsck_records=19981 corrupt_segments=0 iter_bad=0

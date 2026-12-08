@@ -9,7 +9,7 @@
 #        soak.sh start  [-f] [-d DUR] [-o OUTDIR] [-l LOGDIR] [-b BACKUP] [-u UNIT | -L LOGFILE]
 #        soak.sh run    [same options]   same as start, but in the foreground;
 #                                        exits 0 only if the verdict is PASS
-#        soak.sh note TEXT               timestamp a fault injection (faults.log + journal)
+#        soak.sh note TEXT               timestamp something done by hand (faults.log + journal)
 #        soak.sh status                  elapsed time, last health row, last backup
 #        soak.sh stop                    end early; still writes the CSVs and the tarball
 #        soak.sh resume                  restart the recorder by hand (the unit does it
@@ -38,7 +38,7 @@
 # Alerts, checked every HEALTH_EVERY s while recording: no new record for STALE_S,
 # the unit not active, a failed backup, < 500 MB free, CPU >= 80 C, throttling, new
 # daemon fault lines (RESTART, DAEMON_FATAL and DAEMON_FAULTS below), new kernel
-# storage errors, under-voltage, USB disconnects or overheating. Each one is a
+# storage errors, under-voltage, Pico USB disconnects or overheating. Each one is a
 # "### ALERT" line in faults.log, a syslog warning and a `wall` message to logged-in
 # terminals; "### ALERT-CLEARED" when a condition ends. `status` lists the active ones.
 #
@@ -47,7 +47,7 @@
 # stay <= QUALITY_MAX_PCT % of readings; SYNTH/REPLAY rows fail a real soak; a value
 # unchanged for STUCK_S warns (stuck sensor?). Daemon GIVE_UP / storage faults /
 # LOG_CORRUPT_SEGMENT (DAEMON_FATAL) and kernel storage/memory errors fail; sensor faults,
-# under-voltage, USB disconnects and overheating warn (expected around a fault).
+# under-voltage, Pico USB disconnects and overheating warn (expected around a fault).
 #
 # start uses plantmon-soak.service when it is installed (scripts/install.sh): systemd
 # restarts the recorder if it dies and starts it again after a reboot, and the run
@@ -98,7 +98,7 @@ STUCK_S=${STUCK_S:-7200}
 # FATAL: records lost or the log damaged. STORAGE_FAULT/STORAGE_HOLD_FULL are the
 # store's own lines; STORE_FAULT is the analyzer's echo of them.
 DAEMON_FATAL='GIVE_UP|STORE_FAULT|STORAGE_FAULT|STORAGE_HOLD_FULL|LOG_CORRUPT_SEGMENT'
-# Faults: warn, and expected around an injected fault. By daemon:
+# Faults: warn, and expected around a deliberate unplug. By daemon:
 #   sampler    SENSOR_FAULT PICO_LOST PICO_GAP PICO_RESTART PICO_BAD_LINES ADC_TIMEOUT
 #              I2C_BUS_STUCK TICK_MISSED T2_BEHIND RING_FULL BUTTON_EVENTS_LOST
 #              CALIBRATION_MISSING
@@ -123,6 +123,27 @@ el_fmt() {
 	printf '%s%dh %dm' "$sign" $(( s / 3600 )) $(( s % 3600 / 60 ))
 }
 since() { el_fmt $(( $(date +%s) - START )); }   # START from the run's config
+
+# The sampler's -U device in $1's ExecStart (empty if none).
+unit_pico_dev() {
+	systemctl show -p ExecStart --value "$1" 2>/dev/null |
+		sed -n 's/.*plant-sampler[^;]* -U \([^ ";]*\).*/\1/p' | head -1
+}
+# The USB port ("3-1") a tty such as /dev/ttyACM0 hangs off, as the kernel names it in
+# "usb 3-1: USB disconnect"; empty if unknown. Soak 2026-12-06: all 4 disconnects
+# were a wireless keyboard receiver on usb 1-1, and each one alerted as "the Pico?".
+usb_port_of() {
+	local dev p
+	[ -n "$1" ] && [ -e "$1" ] || return 0
+	dev=$(readlink -f "$1") || return 0
+	p=$(readlink -f "/sys/class/tty/${dev##*/}/device" 2>/dev/null) || return 0
+	p=${p%/*}            # .../usb3/3-1/3-1:1.0 -> .../usb3/3-1
+	p=${p##*/}
+	[[ $p =~ ^[0-9]+-[0-9.]+$ ]] && echo "$p"
+	return 0
+}
+# Kernel-log regex for disconnects of the Pico when its port is known, else of anything.
+usb_regex() { if [ -n "${PICO_PORT:-}" ]; then echo "usb ${PICO_PORT//./\\.}: $KERNEL_USB"; else echo "$KERNEL_USB"; fi; }
 
 # Filter: appends " (<time since START>)" to each line as it arrives. Blank lines,
 # pidstat's "# Time ..." headers and its "Linux ..." banner pass through as they are.
@@ -190,7 +211,7 @@ pf() {  # OK|WARN|FAIL message [fix]
 
 # Prints the checklist; returns 0 on GO (no FAIL). Needs PLOG_COUNT/PLOG_DUMP set.
 preflight_checks() {  # unit logdir backup dur_s
-	local unit=$1 logdir=$2 backup=$3 dur=$4 n x age seg last row flags exec pico free mnt
+	local unit=$1 logdir=$2 backup=$3 dur=$4 n x age seg last row flags pico port free mnt
 	PF_FAIL=0 PF_WARN=0
 	n=$(date +%s)
 	echo "preflight $(now_iso): unit=$unit log=$logdir backup=${backup:-none} duration=$(el_fmt "$dur")"
@@ -223,10 +244,10 @@ preflight_checks() {  # unit logdir backup dur_s
 	if [ -z "$x" ]; then pf OK "no fault lines from the daemons in the last 10 min"
 	else pf FAIL "$(grep -c . <<<"$x") fault line(s) in the last 10 min, newest: $(tail -1 <<<"$x" | cut -c1-120)" \
 		"journalctl -u $unit --since -10min"; fi
-	exec=$(systemctl show -p ExecStart --value "$unit" 2>/dev/null)
-	if grep -q 'plant-sampler[^;]* -U ' <<<"$exec"; then
-		pico=$(sed -n 's/.*plant-sampler[^;]* -U \([^ ";]*\).*/\1/p' <<<"$exec" | head -1)
-		if [ -e "$pico" ]; then pf OK "the sampler reads the Pico on $pico"
+	pico=$(unit_pico_dev "$unit")
+	port=$(usb_port_of "$pico")
+	if [ -n "$pico" ]; then
+		if [ -e "$pico" ]; then pf OK "the sampler reads the Pico on $pico${port:+ (usb $port)}"
 		else pf FAIL "the sampler has -U $pico, but that device doesn't exist" "check the Pico's USB cable; ls -l /dev/serial/by-id/"; fi
 	else
 		pf WARN "the sampler has no -U: it reads I2C on the Pi, but the sensors are on the Pico" "note-for-quinn-service.txt"
@@ -395,7 +416,7 @@ quality() {  # $1 = run dir
 	else echo "FAIL $n ${DAEMON_FATAL//|/ / } line(s), first: $(grep -Em1 "$DAEMON_FATAL" "$jl" | cut -c1-160)"; fi
 	for w in $DAEMON_FAULTS; do
 		n=$(grep -c " $w" "$jl")
-		[ "$n" -gt 0 ] && { echo "WARN $n $w line(s) (expected around an injected fault: see faults.log)"; any=1; }
+		[ "$n" -gt 0 ] && { echo "WARN $n $w line(s) (expected around a deliberate unplug: see faults.log)"; any=1; }
 	done
 	[ "$any" = 0 ] && echo "PASS no sensor or daemon fault lines ($DAEMON_FAULTS)"
 
@@ -411,8 +432,13 @@ quality() {  # $1 = run dir
 	n=$(grep -Ec "$KERNEL_UV" "$kl")
 	if [ "$n" = 0 ]; then echo "PASS no under-voltage"
 	else echo "WARN $n under-voltage line(s): the power supply sagged (readings and SD writes at risk)"; fi
-	n=$(grep -Ec "$KERNEL_USB" "$kl")
-	if [ "$n" = 0 ]; then echo "PASS no USB disconnects"
+	n=$(grep -Ec "$(usb_regex)" "$kl")
+	if [ -n "${PICO_PORT:-}" ]; then
+		if [ "$n" = 0 ]; then echo "PASS no Pico USB disconnects (usb $PICO_PORT)"
+		else echo "WARN $n Pico USB disconnect(s) on usb $PICO_PORT (expected if it was unplugged on purpose)"; fi
+		w=$(( $(grep -Ec "$KERNEL_USB" "$kl") - n ))
+		[ "$w" -gt 0 ] && echo "NOTE $w USB disconnect(s) of other devices (not the Pico's port)"
+	elif [ "$n" = 0 ]; then echo "PASS no USB disconnects"
 	else echo "WARN $n USB disconnect(s) (the Pico? expected if it was unplugged on purpose)"; fi
 	n=$(grep -Ec "$KERNEL_HOT" "$kl")
 	if [ "$n" = 0 ]; then echo "PASS no overheating or throttling messages"
@@ -422,7 +448,7 @@ quality() {  # $1 = run dir
 # ---------------------------------------------------------------- setup
 prepare() {
 	local dur=172800 out="" logdir="$STATE/log" unit=plantmon logfile="" backup="" opt cnt start_seq t
-	local force=0 pf_out="" pf_rc=0 rev
+	local force=0 pf_out="" pf_rc=0 rev pico_port
 	OPTIND=1
 	while getopts "fd:o:l:b:u:L:" opt; do
 		case $opt in
@@ -493,11 +519,15 @@ prepare() {
 		start_seq=$(( $(sed 's/.* last_seq=\([0-9]*\).*/\1/' <<<"$cnt") + 1 ))
 	fi
 
+	# The Pico's USB port, so only its disconnects alert ("" = alert on any disconnect).
+	pico_port=""
+	[ -n "$unit" ] && pico_port=$(usb_port_of "$(unit_pico_dev "$unit")")
+
 	t=$(date +%s)
 	{
 		printf 'START=%q\nEND=%q\nDUR=%q\nLOGDIR=%q\nUNIT=%q\nLOGFILE=%q\nSTART_SEQ=%q\n' \
 			"$t" "$(( t + dur ))" "$dur" "$logdir" "$unit" "$logfile" "$start_seq"
-		printf 'PLOG_COUNT=%q\nPLOG_DUMP=%q\nBACKUP=%q\n' "$PLOG_COUNT" "$PLOG_DUMP" "$backup"
+		printf 'PLOG_COUNT=%q\nPLOG_DUMP=%q\nBACKUP=%q\nPICO_PORT=%q\n' "$PLOG_COUNT" "$PLOG_DUMP" "$backup" "$pico_port"
 	} > "$out/config"
 
 	{
@@ -638,7 +668,11 @@ health_loop() {  # $1 = run dir, $2 = resume; one row (and the alert checks) a m
 		alert_count faults "$d/journal.log" "RESTART |${DAEMON_FAULTS// /|}" "daemon fault line(s)" $first
 		alert_count k_fatal "$d/kernel.log" "$KERNEL_FATAL" "kernel storage/memory error" $first
 		alert_count k_uv "$d/kernel.log" "$KERNEL_UV" "under-voltage" $first
-		alert_count k_usb "$d/kernel.log" "$KERNEL_USB" "USB disconnect (the Pico?)" $first
+		if [ -n "${PICO_PORT:-}" ]; then
+			alert_count k_usb "$d/kernel.log" "$(usb_regex)" "Pico USB disconnect (usb $PICO_PORT)" $first
+		else
+			alert_count k_usb "$d/kernel.log" "$KERNEL_USB" "USB disconnect (the Pico?)" $first
+		fi
 		alert_count k_hot "$d/kernel.log" "$KERNEL_HOT" "overheating/throttling" $first
 		first=""
 		printf '%s\n' "${ALERT_ON[@]}" | grep . > "$d/alerts.active"
@@ -749,7 +783,7 @@ finish() {  # $1 = run dir; writes the CSVs, the verdict and the tarball
 		if [ "$rc_dump" = 0 ]; then echo "PASS no seq jumps, gap records or bad records (plog_dump exit 0)"
 		else echo "FAIL plog_dump exit $rc_dump: $(tail -1 "$d/plog_dump.txt")"; fi
 		if [ "$restarts" = 0 ]; then echo "PASS no RESTART lines"
-		else echo "FAIL $restarts RESTART line(s) (expected if a fault was injected: see faults.log)"; fi
+		else echo "FAIL $restarts RESTART line(s) (expected after a deliberate kill or power pull: see faults.log)"; fi
 		if [ "${aggs:-0}" -ge $(( expect * 99 / 100 )) ]; then echo "PASS aggregates ${aggs:-0} >= 99 % of $expect"
 		else echo "FAIL aggregates ${aggs:-0} < 99 % of $expect expected"; fi
 		quality "$d"

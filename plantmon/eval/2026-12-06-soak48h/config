@@ -1,0 +1,10 @@
+START=1796581066
+END=1796753866
+DUR=172800
+LOGDIR=/var/lib/plantmon/log
+UNIT=plantmon
+LOGFILE=''
+START_SEQ=2701
+PLOG_COUNT=/usr/local/bin/plog_count
+PLOG_DUMP=/usr/local/bin/plog_dump
+BACKUP=''

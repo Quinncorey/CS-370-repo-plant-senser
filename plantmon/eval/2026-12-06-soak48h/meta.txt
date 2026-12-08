@@ -1,0 +1,106 @@
+plantmon soak: /var/lib/plantmon/soak-2026-12-06-1117
+start: 2026-12-06T11:17:46.521-0700 (epoch 1796581066)   planned duration: 172800 s   end: 2026-12-08T11:17:46-0700
+backup: none
+host: raspberrypi   Linux raspberrypi 6.18.50+rpt-rpi-2712 #1 SMP PREEMPT Debian 1:6.18.50-1+rpt1 (2026-09-11) aarch64 GNU/Linux
+board: Raspberry Pi 5 Model B Rev 1.1
+firmware: 2025/08/28 01:06:48 
+firmware: Copyright (c) 2012 Broadcom
+firmware: version 000d3ca2 (release) (embedded)
+git (from install): db913fa98bc14484f966cc7f91ee00d4eda71a90 installed 2026-12-06T03:30:53-0700 from /home/lornelas06/CS-370-repo-plant-senser/plantmon
+plog dir: /var/lib/plantmon/log   soak starts at seq 2701
+plog_count at start: records=2701 aggs=2700 events=1 gap_recs=0 gap_lost=0 first_seq=0 last_seq=2700 jumps=0 jump_missing=0 synth=0 replay=0 fsck_records=2701 corrupt_segments=0 iter_bad=0
+sleep.target: masked
+--- timedatectl
+               Local time: Sun 2026-12-06 11:17:46 MST
+           Universal time: Sun 2026-12-06 18:17:46 UTC
+                 RTC time: Sun 2026-12-06 18:17:46
+                Time zone: America/Denver (MST, -0700)
+System clock synchronized: yes
+              NTP service: active
+          RTC in local TZ: no
+--- systemctl cat plantmon
+# /etc/systemd/system/plantmon.service
+# plantmon.service: starts plant-supervisor only; the supervisor forks the daemons,
+# watches their heartbeats and pets /dev/watchdog (mechanism E).
+# Installed by scripts/install.sh; enable by hand: systemctl enable --now plantmon
+# Runs as root: /dev/watchdog is root-only (decided 2026-11-07).
+#
+# Children, in start order (each consumer is ready before its producer):
+#   plant-store     log in /var/lib/plantmon/log (its default)
+#   plant-analyzer  follows the store's log + doorbell queue, pushes status on
+#                   /run/plantmon/analyzer.sock (all its defaults; added 2026-12-04)
+#   plant-sampler   sensors from the Pico 2 W over USB serial (-U, option B, decided
+#                   2026-12-02), /var/lib/plantmon/plants.db (its default); no -S
+#   plant-ui        dashboard :8080 LAN-only + LED, web files in /usr/local/share/plantmon/web
+# Pico device: /dev/ttyACM0 for now. A USB re-plug or another CDC device can renumber
+# it; once the Pi's `ls -l /dev/serial/by-id/` is known, use that path here (no
+# spaces: the supervisor's -c splits on them).
+# gpiochip: both daemons default to /dev/gpiochip0, which is right on our Pi 5
+# (54 lines, PROMPTLOG 2026-12-02). If it ever isn't, add -G to the sampler and -g
+# to plant-ui here.
+
+[Unit]
+Description=plant-senser monitor (plant-supervisor)
+Documentation=file:///usr/local/share/doc/plantmon/README
+# Local disks only. No network-online.target: the device must work unplugged.
+After=local-fs.target systemd-tmpfiles-setup.service
+Requires=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/plant-supervisor \
+    -c "plant-store /usr/local/bin/plant-store" \
+    -c "plant-analyzer /usr/local/bin/plant-analyzer" \
+    -c "plant-sampler /usr/local/bin/plant-sampler -U /dev/ttyACM0" \
+    -c "plant-ui /usr/local/bin/plant-ui"
+# Only the supervisor gets SIGTERM; it stops children in reverse order (ui, sampler,
+# analyzer, then store, which drains the ring) and magic-closes the watchdog. Anything still
+# alive after TimeoutStopSec gets SIGKILL.
+KillMode=mixed
+# Supervisor stop grace is 5 s per child: 4 children = 20 s, under the 30 s here.
+TimeoutStopSec=30
+# A crashed supervisor never sends the magic close, so the 15 s hardware timer keeps
+# counting. Restarting after 2 s reopens and pets it in time; if restarts keep
+# failing, the board resets, which is the intended last resort.
+Restart=on-failure
+RestartSec=2
+# No sandboxing yet (ProtectSystem= etc.): it can silently block /dev/i2c-1,
+# /dev/gpiochip*, /dev/watchdog or /dev/shm, and nothing here can check that off the Pi.
+# Hardening is an item after the on-Pi run.
+
+[Install]
+WantedBy=multi-user.target
+--- systemctl status plantmon
+* plantmon.service - plant-senser monitor (plant-supervisor)
+     Loaded: loaded (/etc/systemd/system/plantmon.service; enabled; preset: enabled)
+     Active: active (running) since Sun 2026-12-06 03:47:43 MST; 7h ago
+ Invocation: 7dc27980b2d64117a1a4b708569f80f8
+       Docs: file:///usr/local/share/doc/plantmon/README
+   Main PID: 2083 (plant-superviso)
+      Tasks: 15 (limit: 4805)
+        CPU: 34.454s
+     CGroup: /system.slice/plantmon.service
+             |-2083 /usr/local/bin/plant-supervisor -c "plant-store /usr/local/bin/plant-store" -c "plant-analyzer /usr/local/bin/plant-analyzer" -c "plant-sampler /usr/local/bin/plant-sampler -U /dev/ttyACM0" -c "plant-ui /usr/local/bin/plant-ui"
+             |-2086 /usr/local/bin/plant-analyzer
+             |-2087 /usr/local/bin/plant-sampler -U /dev/ttyACM0
+             |-2088 /usr/local/bin/plant-ui
+             `-3890 /usr/local/bin/plant-store
+
+Dec 06 11:08:43 raspberrypi plant-supervisor[2086]: plant-analyzer: MODEL state=OK reason=none soil=3994 rate_h=63 ttt_s=none points=2629 span_s=26280 age_s=9
+Dec 06 11:09:43 raspberrypi plant-supervisor[2086]: plant-analyzer: MODEL state=OK reason=none soil=3994 rate_h=63 ttt_s=none points=2635 span_s=26340 age_s=9
+Dec 06 11:10:43 raspberrypi plant-supervisor[2086]: plant-analyzer: MODEL state=OK reason=none soil=3994 rate_h=63 ttt_s=none points=2641 span_s=26400 age_s=9
+Dec 06 11:11:43 raspberrypi plant-supervisor[2086]: plant-analyzer: MODEL state=OK reason=none soil=4001 rate_h=63 ttt_s=none points=2647 span_s=26460 age_s=9
+Dec 06 11:12:43 raspberrypi plant-supervisor[2086]: plant-analyzer: MODEL state=OK reason=none soil=4001 rate_h=63 ttt_s=none points=2653 span_s=26520 age_s=9
+Dec 06 11:13:43 raspberrypi plant-supervisor[2086]: plant-analyzer: MODEL state=OK reason=none soil=4009 rate_h=63 ttt_s=none points=2659 span_s=26580 age_s=9
+Dec 06 11:14:43 raspberrypi plant-supervisor[2086]: plant-analyzer: MODEL state=OK reason=none soil=4001 rate_h=63 ttt_s=none points=2665 span_s=26640 age_s=9
+Dec 06 11:15:43 raspberrypi plant-supervisor[2086]: plant-analyzer: MODEL state=OK reason=none soil=3994 rate_h=63 ttt_s=none points=2671 span_s=26700 age_s=9
+Dec 06 11:16:43 raspberrypi plant-supervisor[2086]: plant-analyzer: MODEL state=OK reason=none soil=3994 rate_h=63 ttt_s=none points=2677 span_s=26760 age_s=9
+Dec 06 11:17:43 raspberrypi plant-supervisor[2086]: plant-analyzer: MODEL state=OK reason=none soil=4009 rate_h=63 ttt_s=none points=2683 span_s=26820 age_s=9
+--- processes
+   2083       1 Sun Dec  6 03:47:43 2026 /usr/local/bin/plant-supervisor -c plant-store /usr/local/bin/plant-store -c plant-analyzer /usr/local/bin/plant-analyzer -c plant-sampler /usr/local/bin/plant-sampler -U /dev/ttyACM0 -c plant-ui /usr/local/bin/plant-ui
+   2086    2083 Sun Dec  6 03:47:43 2026 /usr/local/bin/plant-analyzer
+   2087    2083 Sun Dec  6 03:47:43 2026 /usr/local/bin/plant-sampler -U /dev/ttyACM0
+   2088    2083 Sun Dec  6 03:47:43 2026 /usr/local/bin/plant-ui
+   2093       2 Sun Dec  6 03:47:43 2026 [irq/185-plant-sampler]
+   3890    2083 Sun Dec  6 03:58:31 2026 /usr/local/bin/plant-store
+end: 2026-12-08T11:17:48.788-0700 (epoch 1796753868, 48h 0m after the start)   verdict: PASS

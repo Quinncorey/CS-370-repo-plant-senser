@@ -1,0 +1,4 @@
+2026-12-06T11:42:14.501-0700 ### 11:19 jump 40->51 % was the probe being moved, not watering (0h 24m)
+2026-12-06T11:42:48.315-0700 ### ALERT USB disconnect (the Pico?): 1 new (1 in total); newest: 2026-12-06T11:42:45.030933-07:00 raspberrypi kernel: usb 1-1: USB disconnect, device number 2 (0h 25m)
+2026-12-07T18:19:19.274-0700 ### ALERT USB disconnect (the Pico?): 1 new (2 in total); newest: 2026-12-07T18:19:16.538933-07:00 raspberrypi kernel: usb 1-1: USB disconnect, device number 3 (31h 1m)
+2026-12-07T21:50:29.656-0700 ### ALERT USB disconnect (the Pico?): 2 new (4 in total); newest: 2026-12-07T21:50:13.854929-07:00 raspberrypi kernel: usb 1-1: USB disconnect, device number 5 (34h 32m)
