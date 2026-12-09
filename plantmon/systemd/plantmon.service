@@ -9,10 +9,14 @@
 #                   /run/plantmon/analyzer.sock (all its defaults; added 2026-12-04)
 #   plant-sampler   sensors from the Pico 2 W over USB serial (-U, option B, decided
 #                   2026-12-02), /var/lib/plantmon/plants.db (its default); no -S
-#   plant-ui        dashboard :8080 LAN-only + LED, web files in /usr/local/share/plantmon/web
-# Pico device: /dev/ttyACM0 for now. A USB re-plug or another CDC device can renumber
-# it; once the Pi's `ls -l /dev/serial/by-id/` is known, use that path here (no
-# spaces: the supervisor's -c splits on them).
+#   plant-ui        dashboard :8080 LAN-only + LED, web files in /usr/local/share/plantmon/web;
+#                   -o: one D1 screen line a second to the OLED on the Pico (added
+#                   2026-12-09), down the same tty the sampler reads. plant-ui opens it
+#                   write-only and leaves its settings to the sampler. No OLED wired:
+#                   harmless, the Pico ignores the lines and plant-ui still runs.
+# Pico device: /dev/ttyACM0 for now, in BOTH -U and -o. A USB re-plug or another CDC
+# device can renumber it; once the Pi's `ls -l /dev/serial/by-id/` is known, use that
+# path in both places (no spaces: the supervisor's -c splits on them).
 # gpiochip: both daemons default to /dev/gpiochip0, which is right on our Pi 5
 # (54 lines, PROMPTLOG 2026-12-02). If it ever isn't, add -G to the sampler and -g
 # to plant-ui here.
@@ -30,7 +34,7 @@ ExecStart=/usr/local/bin/plant-supervisor \
     -c "plant-store /usr/local/bin/plant-store" \
     -c "plant-analyzer /usr/local/bin/plant-analyzer" \
     -c "plant-sampler /usr/local/bin/plant-sampler -U /dev/ttyACM0" \
-    -c "plant-ui /usr/local/bin/plant-ui"
+    -c "plant-ui /usr/local/bin/plant-ui -o /dev/ttyACM0"
 # Only the supervisor gets SIGTERM; it stops children in reverse order (ui, sampler,
 # analyzer, then store, which drains the ring) and magic-closes the watchdog. Anything still
 # alive after TimeoutStopSec gets SIGKILL.
