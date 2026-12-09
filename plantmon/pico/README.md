@@ -8,6 +8,7 @@ of I2C. Everything after the sampler (ring, store, analyzer, UI) is unchanged.
     BME280 --I2C0 (GP4 SDA, GP5 SCL)--+
                                       +-- Pico 2 W --USB--> /dev/ttyACM0 --> plant-sampler -U
     soil probe --ADC0 (GP26)----------+                     (button GPIO27 + LED GPIO17 stay on the Pi)
+    OLED <--I2C1 (GP6 SDA, GP7 SCL)---+ <--USB, D1 lines--- plant-ui -o /dev/ttyACM0 (section 5)
 
 Line format (the contract is `sampler/pico.h`), integers only:
 
@@ -73,6 +74,43 @@ and every I2C transfer times out after 20 ms, so a stuck BME280 gives `t=- rh=-`
 lines instead of a frozen Pico. After a watchdog reboot the Pi logs `PICO_LOST`
 then `PICO_RECOVERED` (the USB port re-enumerates), and the Pico's first line is
 `# WATCHDOG reboot`.
+
+## 5. The OLED (optional)
+An ELEGOO 0.96" 128x64 SSD1306 on the Pico's second I2C bus, so a bad display wire
+can't disturb the BME280 on I2C0. Without it plugged in the firmware runs as before
+(it prints `# OLED not found` once and re-probes every 10 s).
+
+| OLED pin | Pico 2 W pin | Breadboard (Pico in c-h, rows 1-20, USB at row 1) |
+|---|---|---|
+| GND | pin 8 (GND) | a8 |
+| VCC | pin 36 (3V3 OUT), never VBUS | i5 |
+| SCL | pin 10 (GP7, I2C1 SCL) | a10 |
+| SDA | pin 9 (GP6, I2C1 SDA) | a9 |
+
+Check the wiring before flashing plant-pico: Larry's standalone `~/pico/oled_test`
+(2026-12-09) scans I2C1 (`found 0x3C`), lights every pixel for 2 s and shows lines
+sent with `echo TEXT > /dev/ttyACM0`. ELEGOO lists the address as 0x78: the same
+address in 8-bit form.
+
+What the screen shows:
+- **Normal:** the frame plant-ui sends once a second (format: `d1.h`), e.g.
+
+      WATER SOON           <- double size
+      Basil
+      Water in ~14 h
+      Soil 31% -1.8/h
+      22.4C 41%RH
+      12s ago [SYNTH]
+
+- **No D1 line for 3 min, or none since boot:** `NO PI DATA` with the Pico's own raw
+  soil count and temperature/humidity, and `Waiting for the Pi` or `Pi silent N min`.
+  So a forecast on the screen is never more than 3 min old.
+- **Before the Pi opens the tty:** `STARTING`, `Waiting for the Pi`.
+
+Log lines (comments, skipped by the sampler): `# OLED OK at 0x3C`, `# OLED LOST`
+(re-probed every 10 s), `# OLED not found ...`, `# D1 bad lines total=N` (at most
+once a minute). Burn-in: contrast is low and the picture moves 0..3 px sideways,
+one step a minute.
 
 ## Known issues
 - **Temperature reads high.** The 2026-12-04 bring-up showed T=40 C at 17.8 % RH.

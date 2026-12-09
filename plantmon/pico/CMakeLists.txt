@@ -8,7 +8,9 @@ include(pico_sdk_import.cmake)
 project(plant_pico C CXX ASM)
 set(CMAKE_C_STANDARD 17)
 pico_sdk_init()
-add_executable(plant-pico plant-pico.c)
+# d1.c: D1 screen-text parser (also tested off-Pi: make test runs test_d1).
+# ssd1306.c: the OLED on I2C1 (hardware_i2c, already linked).
+add_executable(plant-pico plant-pico.c d1.c ssd1306.c)
 target_link_libraries(plant-pico pico_stdlib hardware_i2c hardware_adc hardware_watchdog)
 pico_enable_stdio_usb(plant-pico 1)
 pico_enable_stdio_uart(plant-pico 0)

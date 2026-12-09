@@ -30,15 +30,30 @@
  * No WiFi: CMakeLists links pico_stdlib + hardware_i2c + hardware_adc +
  * hardware_watchdog only, never pico_cyw43_arch, so the radio is never started
  * (CLAUDE.md: no network calls).
+ *
+ * OLED (added 2026-12-09): a 0.96" SSD1306 on I2C1, its own bus (SDA GP6 pin 9,
+ * SCL GP7 pin 10, 400 kHz, 0x3C; ssd1306.h). The Pi's plant-ui writes one D1 line a
+ * second down the same USB tty (format: d1.h); while waiting out each 1 s period the
+ * loop reads those bytes and the next pass draws the newest frame. No D1 line for
+ * D1_STALE_MS (or none since boot): the Pico shows its own raw readings and
+ * "NO PI DATA" instead, so a running Pico never shows a stale forecast. A missing or
+ * failed display costs nothing else: every OLED transfer has a timeout, PM1 lines go
+ * out first, and the display is re-probed every OLED_RETRY_MS. Burn-in: low contrast,
+ * and the picture moves 0..3 px sideways, one step a minute. Status lines for the
+ * display ("# OLED OK", "# OLED LOST", "# D1 bad lines total=N") start with '#', so
+ * the Pi's sampler skips them.
  */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
+#include "d1.h"
 #include "hardware/adc.h"
 #include "hardware/i2c.h"
 #include "hardware/watchdog.h"
 #include "pico/stdlib.h"
+#include "ssd1306.h"
 
 #define I2C_PORT   i2c0
 #define SDA_PIN    4
@@ -49,6 +64,16 @@
 #define PERIOD_MS  1000
 #define I2C_TIMEOUT_US  20000  /* per transfer; the longest (26 B at 100 kHz) takes ~3 ms */
 #define WDT_MS     5000    /* > one loop pass (~1 s + 500 ms USB write timeout + I2C timeouts) */
+
+#define OLED_I2C       i2c1
+#define OLED_SDA_PIN   6
+#define OLED_SCL_PIN   7
+#define OLED_ADDR      0x3C
+#define OLED_RETRY_MS  10000   /* re-probe a missing or failed display */
+#define D1_STALE_MS    180000  /* no D1 line this long: show the Pico's own readings */
+#define SHIFT_MS       60000   /* burn-in: move the picture 1 px this often (0..3 px) */
+#define BAD_REPORT_MS  60000   /* "# D1 bad lines" at most this often */
+#define POLL_MS        10      /* read the Pi's bytes this often while waiting */
 
 /* The Pi rejects a whole line with a value outside these (pico.h), which would
  * lose the soil reading too, so out-of-range air readings are sent as "-". */
@@ -61,6 +86,13 @@ static int16_t T2, T3, P2, P3, P4, P5, P6, P7, P8, P9, H2, H4, H5;
 static uint8_t H1, H3;
 static int8_t H6;
 static bool ok = false, has_hum = false;
+
+static struct d1_rx d1rx;          /* bytes from the Pi, and the newest D1 frame */
+static bool have_d1 = false;       /* a good D1 line since boot */
+static uint32_t last_d1_ms;        /* when it arrived (ms since boot) */
+static uint32_t bad_reported, bad_report_ms;
+static bool oled_ok = false, oled_missing_said = false;
+static uint32_t oled_retry_ms;     /* next probe while !oled_ok; 0 = right away */
 
 static int rd(uint8_t reg, uint8_t *buf, size_t n)
 {
@@ -176,14 +208,130 @@ static uint16_t soil_read(void)
 	return (uint16_t)(sum / SOIL_AVG);
 }
 
+static uint32_t now_ms(void)
+{
+	return to_ms_since_boot(get_absolute_time());
+}
+
+/* Reads whatever the Pi has sent, without waiting. Capped per call so a flood of
+ * bytes can't hold up the loop. */
+static void serial_poll(void)
+{
+	for (int i = 0; i < 2 * D1_LINE_MAX; i++) {
+		int c = getchar_timeout_us(0);
+		char ch;
+
+		if (c < 0)  /* PICO_ERROR_TIMEOUT: nothing waiting */
+			return;
+		ch = (char)c;
+		if (d1_feed(&d1rx, &ch, 1) > 0) {
+			have_d1 = true;
+			last_d1_ms = now_ms();
+		}
+	}
+}
+
+/* Sleeps until next, reading the Pi's bytes every POLL_MS meanwhile. */
+static void wait_polling(absolute_time_t next)
+{
+	while (!time_reached(next)) {
+		absolute_time_t step = make_timeout_time_ms(POLL_MS);
+
+		serial_poll();
+		sleep_until(absolute_time_diff_us(step, next) < 0 ? next : step);
+	}
+}
+
+/* Draws f (row[0] double size on pages 0-1, rows 1..5 on pages 3..7). Probes the
+ * display first if it isn't up; never blocks for long (every transfer has a timeout). */
+static void screen_show(const struct d1_frame *f)
+{
+	uint32_t now = now_ms();
+	int xo = (int)((now / SHIFT_MS) % 4);
+
+	if (!oled_ok) {
+		if ((int32_t)(now - oled_retry_ms) < 0)
+			return;
+		oled_ok = ssd1306_init(OLED_I2C, OLED_ADDR);
+		if (!oled_ok) {
+			oled_retry_ms = now + OLED_RETRY_MS;
+			if (!oled_missing_said)
+				printf("# OLED not found on I2C1 (SDA GP6, SCL GP7) at 0x%02X\n", OLED_ADDR);
+			oled_missing_said = true;
+			return;
+		}
+		printf("# OLED OK at 0x%02X\n", OLED_ADDR);
+		oled_missing_said = false;
+	}
+	ssd1306_clear();
+	ssd1306_text(0, xo, f->row[0], 2);
+	for (int i = 1; i < D1_ROWS; i++)
+		ssd1306_text(2 + i, xo, f->row[i], 1);
+	if (!ssd1306_flush()) {
+		printf("# OLED LOST\n");
+		oled_ok = false;
+		oled_retry_ms = now + OLED_RETRY_MS;
+	}
+}
+
+/* Once a pass, after the PM1 line: the Pi's newest frame, or the Pico's own readings
+ * when the Pi has sent nothing for D1_STALE_MS. temp_c / rh_pct NULL = not valid. */
+static void screen_update(unsigned soil, const double *temp_c, const double *rh_pct)
+{
+	uint32_t now = now_ms();
+	struct d1_frame own;
+
+	if (d1rx.bad != bad_reported && (int32_t)(now - bad_report_ms) >= 0) {
+		printf("# D1 bad lines total=%lu\n", (unsigned long)d1rx.bad);
+		bad_reported = d1rx.bad;
+		bad_report_ms = now + BAD_REPORT_MS;
+	}
+	if (have_d1 && now - last_d1_ms < D1_STALE_MS) {
+		screen_show(&d1rx.frame);
+		return;
+	}
+	memset(&own, 0, sizeof(own));
+	snprintf(own.row[0], sizeof(own.row[0]), "NO PI DATA");
+	snprintf(own.row[1], sizeof(own.row[1]), "Pico readings only");
+	snprintf(own.row[2], sizeof(own.row[2]), "Soil raw %u", soil);
+	if (temp_c && rh_pct)
+		snprintf(own.row[3], sizeof(own.row[3]), "%.1fC %.0f%%RH", *temp_c, *rh_pct);
+	else if (temp_c)
+		snprintf(own.row[3], sizeof(own.row[3]), "%.1fC", *temp_c);
+	else
+		snprintf(own.row[3], sizeof(own.row[3]), "Air -- BME280");
+	if (have_d1)
+		snprintf(own.row[5], sizeof(own.row[5]), "Pi silent %lu min",
+		         (unsigned long)((now - last_d1_ms) / 60000));
+	else
+		snprintf(own.row[5], sizeof(own.row[5]), "Waiting for the Pi");
+	screen_show(&own);
+}
+
 int main(void)
 {
 	uint32_t seq = 0;
 	bool wdt_reboot = watchdog_caused_reboot();
+	struct d1_frame boot;
 
 	/* pause_on_debug: a debugger halt doesn't reboot the board. */
 	watchdog_enable(WDT_MS, true);
 	stdio_init_all();
+
+	/* The display first, so it says what the Pico is waiting for. */
+	d1_rx_reset(&d1rx);
+	i2c_init(OLED_I2C, 400 * 1000);
+	gpio_set_function(OLED_SDA_PIN, GPIO_FUNC_I2C);
+	gpio_set_function(OLED_SCL_PIN, GPIO_FUNC_I2C);
+	gpio_pull_up(OLED_SDA_PIN);
+	gpio_pull_up(OLED_SCL_PIN);
+	memset(&boot, 0, sizeof(boot));
+	snprintf(boot.row[0], sizeof(boot.row[0]), "STARTING");
+	snprintf(boot.row[1], sizeof(boot.row[1]), "Waiting for the Pi");
+	snprintf(boot.row[2], sizeof(boot.row[2]), "to open the USB port");
+	screen_show(&boot);  /* "not found" can't be printed yet; it is said again later */
+	oled_missing_said = false;
+
 	while (!stdio_usb_connected()) {  /* wait for the Pi to open /dev/ttyACM0 */
 		watchdog_update();  /* waiting for the Pi is not a hang */
 		sleep_ms(100);
@@ -212,6 +360,7 @@ int main(void)
 		double temp = 0, rh = 0;
 		bool have_t = false, have_rh = false;
 		char tbuf[16] = "-", rhbuf[16] = "-";
+		unsigned soil;
 
 		watchdog_update();
 		if (!ok)
@@ -228,10 +377,12 @@ int main(void)
 			snprintf(tbuf, sizeof(tbuf), "%ld", centi(temp));
 		if (have_rh)
 			snprintf(rhbuf, sizeof(rhbuf), "%ld", centi(rh));
-		printf("PM1 seq=%lu soil=%u t=%s rh=%s\n", (unsigned long)++seq,
-		       (unsigned)soil_read(), tbuf, rhbuf);
+		soil = soil_read();
+		printf("PM1 seq=%lu soil=%u t=%s rh=%s\n", (unsigned long)++seq, soil, tbuf, rhbuf);
+		/* After the PM1 line, so a slow or failing display never delays the data. */
+		screen_update(soil, have_t ? &temp : NULL, have_rh ? &rh : NULL);
 
-		sleep_until(next);
+		wait_polling(next);
 		next = delayed_by_ms(next, PERIOD_MS);
 	}
 }
