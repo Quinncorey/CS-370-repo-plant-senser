@@ -473,6 +473,44 @@
   (`grep -oE 't=-?[0-9]+'`).
 - Transcript: transcripts/larry/M5/f009cac9-4df6-4a83-9625-ee009530ac55.jsonl.
 
+## 2026-12-04: Quinn's session: off-Pi evidence for M5 (1 h pipeline with the real analyzer, D vs SQLite, E vs systemd)
+- What I asked: review what was left, then, since we had no hardware data yet, do
+  what we could for section 5 (evaluation) off the Pi. Claude planned five steps; I
+  approved them one at a time and saw each chunk of code before it was written.
+- Step 1, 1 h full pipeline [SYNTH] on damascus: the supervisor running store,
+  sampler -S, Larry's real plant-analyzer and plant-ui, after a 90 s smoke run.
+  Exit 0, 0 RESTART, 368 records (361 readings + 7 events), 0 gaps, 0 sequence jumps,
+  every data record labeled SYNTH, fds and RSS flat, 0.35 % of one core in total.
+  Button to dashboard (eval #7): 6 synthetic presses, median 590 ms, max 981 ms, so
+  only a first number, not the 20-press test on the Pi. EVALUATION rows 2, 7, 9.
+- Step 2, mechanism comparisons: a new tests/bench_sqlite.c run against bench_plog,
+  same 32 B records at 24/s for 600 s per setup, and a script that put a stand-in
+  under systemd Restart=on-failure and hit it with kill -9 and SIGSTOP.
+  - D came out against us on speed and size: at the same 60 s sync, plog and SQLite
+    WAL both cost ~6.4 ms per sync, and SQLite was 11 % smaller per day (245.8 vs
+    276.5 KB). We wrote that down as measured; the case for plog is its per-record
+    CRC and sequence number (torn writes cut off, gaps visible), not speed.
+  - E came out for us: systemd restarted a kill -9 in ~2.05 s but never restarted a
+    SIGSTOPped process in 60 s (still "active"). Our heartbeat catches it in ~5 s.
+    The write-up says systemd could do it with WatchdogSec= plus sd_notify.
+- Caught in Claude's own output (three times):
+  - The first pidstat analysis showed 0 % CPU everywhere and 92 MB for the store,
+    against 1.8 MB in /proc. The AM/PM column had shifted every field; Claude fixed
+    the parser to count from the end of the line before reporting any number.
+  - bench_sqlite's first draft wrote all-zero temperature and humidity. SQLite
+    stores 0 in no bytes at all, so the KB/day comparison would have flattered
+    SQLite. It switched to realistic values before running.
+  - While editing EVALUATION.md it found our own sentence "the board has worked with
+    both sensors since 2026-12-02", which wasn't true (the sensors were on the Pico,
+    nothing real had reached our daemons). It asked; I said fix it.
+- Also in the session: the plant-ui.c comments pass (U1-U4, checked with a
+  comment-stripped token diff, 3,883 tokens identical) and EVALUATION.md trimmed
+  from ~3,520 to ~2,345 words without dropping a number or a label.
+- Verified: make, make test and make asan 28/28 after the last code change.
+- What I took from it: The main takeaway I got from this was the use of repeated synthetic testing to make sure that it would work in a hypothetical situation when we didn't have a realistic one as well as it do you think catching a lot of issues before we ever risked Hardware 
+- Quinn made the commits (7b82c76, a6d849d on 2026-12-07). Transcript:
+  transcripts/quinn/M5/c3107662-8e7d-492c-993f-568e4d7bfc2c.jsonl.
+
 ## 2026-12-06 to 2026-12-08: Larry's sessions: does the soak need an injected fault? (rejected change)
 - What I asked (2026-12-06, right after the 1 h rehearsal passed): "the verdict says
   PASS, do I need to do the fault injection? I thought that was only for the demo."
