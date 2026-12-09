@@ -34,7 +34,8 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/fake_analyzer $(BUILD)/bin/test_plantctl $(BUILD)/bin/test_led_pattern \
              $(BUILD)/bin/test_ui $(BUILD)/bin/test_http $(BUILD)/bin/plog_count $(BUILD)/bin/test_logline \
              $(BUILD)/bin/test_window $(BUILD)/bin/test_model $(BUILD)/bin/test_analyzer \
-             $(BUILD)/bin/test_pico $(BUILD)/bin/plog_dump $(BUILD)/bin/test_plog_dump
+             $(BUILD)/bin/test_pico $(BUILD)/bin/plog_dump $(BUILD)/bin/test_plog_dump \
+             $(BUILD)/bin/test_d1
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean soak soakcheck
@@ -156,6 +157,13 @@ $(BUILD)/bin/test_plog_dump: $(BUILD)/soak/test_plog_dump.o $(PLOG_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
+# Pico OLED (pico/d1.[ch]): the D1 screen-text parser is pure C, so it is tested here
+# even though the firmware itself is built only on the Pi with the Pico SDK.
+$(BUILD)/pico/test_d1.o: CFLAGS += -Itests -Ipico
+$(BUILD)/bin/test_d1: $(BUILD)/pico/test_d1.o $(BUILD)/pico/d1.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
 $(BUILD)/bin/crashsim: $(BUILD)/tests/crashsim.o $(PLOG_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
@@ -260,6 +268,7 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_replay $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler
 	$(BUILD)/bin/test_logline $(BUILD)/bin/plant-supervisor $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-ui data ui/web
 	$(BUILD)/bin/test_plog_dump $(BUILD)/bin/plog_dump
+	$(BUILD)/bin/test_d1
 
 asan:
 	$(MAKE) BUILD=build/asan CC=clang SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" test
@@ -311,6 +320,7 @@ memcheck: all $(TESTS)
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_http
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
 		$(BUILD)/bin/test_plog_dump $(BUILD)/bin/plog_dump
+	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_d1
 
 # 48 h soak against the installed plantmon.service (run on the Pi, as root).
 # It detaches: check it with `soak/soak.sh status`, end it early with `soak/soak.sh stop`.
