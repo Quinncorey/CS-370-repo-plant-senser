@@ -47,7 +47,8 @@ $(BUILD)/bin/plant-analyzer: $(BUILD)/analyzer/plant-analyzer.o $(BUILD)/analyze
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE) -lm -o $@
 
-$(BUILD)/bin/plant-ui: $(BUILD)/ui/plant-ui.o $(BUILD)/ui/status_text.o $(BUILD)/ui/led.o $(BUILD)/ui/http.o $(HB_OBJS)
+$(BUILD)/bin/plant-ui: $(BUILD)/ui/plant-ui.o $(BUILD)/ui/status_text.o $(BUILD)/ui/led.o $(BUILD)/ui/http.o \
+                       $(BUILD)/ui/oled.o $(BUILD)/ui/oled_text.o $(HB_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
