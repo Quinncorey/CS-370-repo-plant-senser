@@ -10,6 +10,8 @@
  * backoff, silence and reconnects, so neither worker ever looks hung. All waiting
  * goes through pump()/find(), which keep reading, so beats are timed as sent.
  * After exit, EOF on both the pipe and the socket: nothing of plant-ui is left.
+ * The oled case runs -o against a plain file (frames, rate, SYNTH label, a tty that
+ * appears late) and a pty whose other end closes (the Pico unplugged: OLED_LOST).
  */
 #define _GNU_SOURCE  /* pipe2, mkdtemp */
 
@@ -742,6 +744,132 @@ static int dashboard(struct run *r)
 	return 0;
 }
 
+/* The whole of path (at most sizeof(buf) - 1 bytes) in a static buffer, or "". */
+static const char *slurp(const char *path)
+{
+	static char buf[65536];
+	FILE *f = fopen(path, "re");
+	size_t n = 0;
+
+	if (f) {
+		n = fread(buf, 1, sizeof(buf) - 1, f);
+		fclose(f);
+	}
+	buf[n] = '\0';
+	return buf;
+}
+
+/* Waits up to timeout_ms for needle in path, still reading plant-ui. 0, or -1. */
+static int file_wait(struct run *r, const char *path, const char *needle, int timeout_ms)
+{
+	for (int64_t end = now_ms() + timeout_ms; now_ms() < end; pump(r, 50))
+		if (strstr(slurp(path), needle))
+			return 0;
+	fprintf(stderr, "test_ui: '%s' not in %s after %d ms\n", needle, path, timeout_ms);
+	return -1;
+}
+
+static int lines_in(const char *path)
+{
+	int n = 0;
+
+	for (const char *p = slurp(path); *p; p++)
+		n += *p == '\n';
+	return n;
+}
+
+/* -o: one D1 line a second to the "tty" (a plain file here; the Pico parses the
+ * lines, see pico/test_d1.c and tests/test_oled_text.c). WAITING before a push,
+ * the state with its [SYNTH] label after one; a missing tty is logged once,
+ * plant-ui keeps beating, and the tty is picked up when it appears. */
+static int oled(struct run *r)
+{
+	char tty[80];
+	const char *args[] = { "-n", "-T", "100", "-s", sock, "-l", "127.0.0.1", "-p", "0",
+	                       "-o", tty, NULL };
+	const char *script[] = { "water_soon+synth", NULL };
+	int status, fd, before;
+	long i;
+
+	/* 1: a tty that is there: WAITING, then the pushed state with its label */
+	snprintf(tty, sizeof(tty), "%s/tty", dir);
+	REQUIRE((fd = open(tty, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)) >= 0);
+	close(fd);
+	REQUIRE(start_ui(r, args) == 0);
+	REQUIRE(wait_beat(r, START_MS) == 0);
+	REQUIRE((i = find(r, 0, "OLED_OPEN", 2000)) >= 0);
+	CHECK(strstr(lines[i].s, tty) != NULL);
+	CHECK(file_wait(r, tty, "D1|WAITING||Waiting for analyzer|||\n", 2000) == 0);
+	REQUIRE(start_fake(r, script) > 0);
+	CHECK(file_wait(r, tty, "D1|WATER SOON|", 3000) == 0);
+	CHECK(file_wait(r, tty, "[SYNTH]\n", 3000) == 0);
+	before = lines_in(tty);
+	pump(r, 3000);
+	CHECK(lines_in(tty) - before >= 2 && lines_in(tty) - before <= 4);  /* ~1 a second */
+	CHECK(count(r, 0, "OLED_") == 1);   /* just OLED_OPEN: no losses, no drops */
+	REQUIRE(kill(r->pid, SIGTERM) == 0);
+	REQUIRE(reap_ui(r, 3000, &status) == 0);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	CHECK(drained(r));
+	CHECK(stop_fake() == 0);
+	end_run(r);
+	unlink(tty);
+
+	/* 2: no tty yet: one OLED_UNAVAILABLE over many retries, beats go on, then found */
+	REQUIRE(start_ui(r, args) == 0);
+	REQUIRE(wait_beat(r, START_MS) == 0);
+	REQUIRE(find(r, 0, "OLED_UNAVAILABLE", 2000) >= 0);
+	pump(r, 1000);   /* -T 100: a retry every 100 ms */
+	CHECK(count(r, 0, "OLED_UNAVAILABLE") == 1);
+	REQUIRE((fd = open(tty, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)) >= 0);
+	close(fd);
+	CHECK(find(r, 0, "OLED_OPEN", 2000) >= 0);
+	CHECK(file_wait(r, tty, "D1|WAITING|", 2000) == 0);
+	REQUIRE(kill(r->pid, SIGTERM) == 0);
+	REQUIRE(reap_ui(r, 3000, &status) == 0);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	CHECK(drained(r));
+	CHECK(r->max_gap < 2500);
+	end_run(r);
+	unlink(tty);
+
+	/* 3: the port goes away under it (Pico unplugged): a real tty, a pty, whose other
+	 * end closes; writes then fail with EIO. OLED_LOST once, beats go on, clean exit. */
+	{
+		char pts[64], got[512];
+		ssize_t n;
+		int m = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+
+		REQUIRE(m >= 0);
+		if (fcntl(m, F_SETFL, O_NONBLOCK) != 0 || grantpt(m) != 0 || unlockpt(m) != 0 || !ptsname(m) ||
+		    snprintf(pts, sizeof(pts), "%s", ptsname(m)) >= (int)sizeof(pts)) {
+			close(m);
+			REQUIRE(0);
+		}
+		args[10] = pts;
+		if (start_ui(r, args) != 0 || wait_beat(r, START_MS) != 0 ||
+		    find(r, 0, "OLED_OPEN", 2000) < 0) {
+			close(m);
+			REQUIRE(0);
+		}
+		pump(r, 1500);
+		n = read(m, got, sizeof(got) - 1);   /* frames written so far: the pty holds them */
+		got[n > 0 ? n : 0] = '\0';
+		CHECK(strstr(got, "D1|WAITING|") != NULL);
+		close(m);                            /* "unplug" */
+		CHECK(find(r, 0, "OLED_LOST", 2500) >= 0);
+		pump(r, 1000);                       /* retries fail quietly: same outage */
+		CHECK(count(r, 0, "OLED_LOST") == 1);
+		CHECK(count(r, 0, "OLED_UNAVAILABLE") == 0);
+		REQUIRE(kill(r->pid, SIGTERM) == 0);
+		REQUIRE(reap_ui(r, 3000, &status) == 0);
+		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		CHECK(drained(r));
+		CHECK(r->max_gap < 2500);
+	}
+	return 0;
+}
+
 static void run_case(const char *name, int (*fn)(struct run *))
 {
 	static struct run r;   /* static: on_at[] is 32 KB */
@@ -774,6 +902,7 @@ int main(int argc, char **argv)
 	run_case("supervisor gone", supervisor_gone);
 	run_case("usage", usage_errors);
 	run_case("dashboard", dashboard);
+	run_case("oled", oled);
 	unlink(fake_log);
 	CHECK(rmdir(dir) == 0);
 	CHECK_DONE("test_ui");

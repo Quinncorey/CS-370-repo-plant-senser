@@ -1,6 +1,8 @@
-/* plant-ui.c: the device's own display: LED on GPIO17 (+ the :8080 dashboard, Step 4)
+/* plant-ui.c: the device's own display: LED on GPIO17, the :8080 dashboard, and the
+ * OLED on the Pico (-o)
  *
- * usage: plant-ui [-s socket] [-g gpiochip] [-n] [-l addr] [-p port] [-w webdir] [-T div]
+ * usage: plant-ui [-s socket] [-g gpiochip] [-n] [-l addr] [-p port] [-w webdir] [-o tty]
+ *                 [-T div]
  *   -s  analyzer push socket (default PM_UDS_PATH)
  *   -g  GPIO chip holding GPIO17 (default /dev/gpiochip0; Pi 5: 0 or 4 depending
  *       on the kernel, confirm with gpioinfo)
@@ -10,11 +12,15 @@
  *   -p  dashboard port (default 8080; 0: the kernel picks, for tests; logged)
  *   -w  directory holding index.html, app.js, style.css, read once at start
  *       (default /usr/local/share/plantmon/web)
+ *   -o  the Pico's tty (e.g. /dev/ttyACM0): once a second send it one D1 screen line
+ *       for its OLED (ui/oled_text.h, ui/oled.h). Off without -o. A port that can't be
+ *       opened, or goes away, is retried every 10 s; plant-ui runs on without it.
  *   -T  TEST ONLY: divide the 150 s silence limit and the reconnect backoff by div
  *       (1..10000), and the 15 s SSE keep-alive; logs TEST_TIMING so a scaled run can't pass for a real one
  *
  * Threads:
  *  T1  LED: plays the ruled pattern (proto.h) for the latest state, in 10 ms steps.
+ *      With -o, also writes one D1 line a second to the Pico (non-blocking).
  *  T2  subscriber: connects to the analyzer (connecting is subscribing; we never
  *      write), gates every push with pm_status_check, keeps the latest one, and
  *      reconnects with backoff 1, 2, 4 ... 30 s. No push for PM_UDS_SILENT_S:
@@ -26,7 +32,8 @@
  * Exit: 0 clean (signal, or supervisor gone), 1 bad flags or setup, 2 runtime failure.
  * On exit: LED off, GPIO line released, every fd closed (all are CLOEXEC).
  * The pin (17) and the patterns are fixed for now; plantmon.conf parsing comes later.
- * STRETCH (not planned): an I2C OLED showing the same status line.
+ * OLED log lines: OLED_OPEN, OLED_UNAVAILABLE and OLED_LOST (once per outage),
+ * OLED_BUSY / OLED_BUSY_CLEARED (frames dropped because the tty was full).
  */
 #define _GNU_SOURCE  /* accept4 (atomic SOCK_CLOEXEC on accepted sockets) */
 
@@ -53,6 +60,8 @@
 #include "heartbeat.h"
 #include "http.h"
 #include "led.h"
+#include "oled.h"
+#include "oled_text.h"
 #include "plantmon_uapi.h"
 #include "proto.h"
 #include "status_text.h"
@@ -72,6 +81,9 @@
 #define SSE_MSG_MAX       (HTTP_JSON_MAX + 32)
 #define SSE_SNDBUF        16384   /* per stream (the kernel doubles it): a stalled browser
                                     * is dropped after ~30 messages, not ~800 KB */
+#define OLED_PERIOD_MS    1000u   /* one D1 line a second */
+#define OLED_RETRY_MS     10000u  /* reopen a missing or lost tty (scaled by -T) */
+#define OLED_LINE_MAX     256     /* > D1_LINE_MAX (pico/d1.h); pm_oled_frame checks */
 
 enum { W_LED, W_SUB, W_HTTP, N_WORKERS };
 static const char *const worker_name[N_WORKERS] = { "LED thread", "subscriber", "HTTP server" };
@@ -105,6 +117,11 @@ struct ui {
 	atomic_int silent_shown;           /* T4 built a wake message with silent set */
 
 	struct led_out led;                /* T1 only, after main opens it */
+
+	const char *oled_path;             /* -o, or NULL: no OLED */
+	struct oled_out oled;              /* T1 only; main closes it after T1 is joined */
+	uint64_t oled_next_ms, oled_retry_ms;
+	int oled_down, oled_busy, oled_bad; /* each logged once per episode */
 
 	const char *web_dir;
 	struct sockaddr_storage listen_ss; /* from -l and -p, checked in main */
@@ -204,6 +221,67 @@ static uint64_t mono_ms(void)
 	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
+static uint64_t scaled_ms(const struct ui *u, uint64_t ms);
+
+/* T1, with -o: once every OLED_PERIOD_MS, one D1 line to the Pico. A port that can't
+ * be opened, or goes away, is retried every OLED_RETRY_MS. Nothing here blocks. */
+static void oled_step(struct ui *u, const struct pm_status *st, int have, int silent,
+                      uint64_t latest_ms, uint64_t now)
+{
+	char line[OLED_LINE_MAX];
+	uint32_t age = 0;
+	int n, rc;
+
+	if (!u->oled_path || now < u->oled_next_ms)
+		return;
+	u->oled_next_ms = now + OLED_PERIOD_MS;
+	if (u->oled.fd < 0) {
+		if (now < u->oled_retry_ms)
+			return;
+		rc = oled_out_open(&u->oled, u->oled_path);
+		if (rc < 0) {
+			if (!u->oled_down)
+				logmsg("OLED_UNAVAILABLE %s: %s; retrying every %llu ms", u->oled_path,
+				       strerror(-rc), (unsigned long long)scaled_ms(u, OLED_RETRY_MS));
+			u->oled_down = 1;
+			u->oled_retry_ms = now + scaled_ms(u, OLED_RETRY_MS);
+			return;
+		}
+		logmsg("OLED_OPEN %s", u->oled_path);
+		u->oled_down = 0;
+	}
+	if (have) {
+		uint64_t a = st->data_age_s + (now - latest_ms) / 1000;
+
+		age = a > UINT32_MAX ? UINT32_MAX : (uint32_t)a;
+	}
+	n = pm_oled_frame(have, silent, st, age, line, sizeof(line));
+	if (n < 0) {  /* st passed pm_status_check, so this is a bug: say so once */
+		if (!u->oled_bad)
+			logmsg("OLED_FRAME_ERROR state=%u; frame not sent", (unsigned)st->state);
+		u->oled_bad = 1;
+		return;
+	}
+	u->oled_bad = 0;
+	rc = oled_out_send(&u->oled, line, (size_t)n);
+	if (rc == 0) {
+		if (u->oled_busy)
+			logmsg("OLED_BUSY_CLEARED dropped total=%llu", (unsigned long long)u->oled.dropped);
+		u->oled_busy = 0;
+	} else if (rc == 1) {
+		if (!u->oled_busy)
+			logmsg("OLED_BUSY tty full; frame dropped (total=%llu)",
+			       (unsigned long long)u->oled.dropped);
+		u->oled_busy = 1;
+	} else {
+		logmsg("OLED_LOST %s: %s; retrying every %llu ms", u->oled_path, strerror(-rc),
+		       (unsigned long long)scaled_ms(u, OLED_RETRY_MS));
+		u->oled_down = 1;
+		u->oled_busy = 0;
+		u->oled_retry_ms = now + scaled_ms(u, OLED_RETRY_MS);
+	}
+}
+
 /* T1: every LED_STEP_MS, pick the pattern for the latest state and drive the LED.
  * Pattern changes are logged; with -n every on/off change is too (tests read them).
  * A failing GPIO write is logged once (LED_FAULT) and retried on the next step. */
@@ -218,11 +296,13 @@ static void *led_thread(void *arg)
 		struct pm_status st;
 		enum led_pattern p;
 		int have, silent, lab, on, rc;
+		uint64_t latest_ms;
 
 		pthread_mutex_lock(&u->lock);
 		st = u->latest;
 		have = u->have;
 		silent = u->silent;
+		latest_ms = u->latest_ms;
 		pthread_mutex_unlock(&u->lock);
 
 		p = led_pick(have, silent, &st);
@@ -246,6 +326,7 @@ static void *led_thread(void *arg)
 					logmsg("LED %s", on ? "on" : "off");
 			}
 		}
+		oled_step(u, &st, have, silent, latest_ms, mono_ms());
 		atomic_fetch_add(&u->progress[W_LED], 1);
 		nanosleep(&step, NULL);
 	}
@@ -968,7 +1049,7 @@ static void *http_thread(void *arg)
 static int usage(const char *argv0)
 {
 	fprintf(stderr, "usage: %s [-s socket] [-g gpiochip] [-n] [-l addr] [-p port] [-w webdir]"
-	        " [-T div]\n", argv0);
+	        " [-o tty] [-T div]\n", argv0);
 	return 1;
 }
 
@@ -986,7 +1067,8 @@ int main(int argc, char **argv)
 	char *end;
 	int opt, sig, rc, hb, ret, t3_started = 0;
 
-	while ((opt = getopt(argc, argv, "s:g:nT:l:p:w:")) != -1) {
+	oled_out_init(&u.oled);
+	while ((opt = getopt(argc, argv, "s:g:nT:l:p:w:o:")) != -1) {
 		switch (opt) {
 		case 's':
 			u.sock_path = optarg;
@@ -1020,6 +1102,9 @@ int main(int argc, char **argv)
 			break;
 		case 'w':
 			u.web_dir = optarg;
+			break;
+		case 'o':
+			u.oled_path = optarg;
 			break;
 		default:
 			return usage(argv[0]);
@@ -1102,7 +1187,8 @@ int main(int argc, char **argv)
 		goto join;
 	}
 	t3_started = 1;
-	logmsg("started socket=%s led=%s", u.sock_path, u.dry_run ? "dry-run" : u.gpiochip);
+	logmsg("started socket=%s led=%s oled=%s", u.sock_path, u.dry_run ? "dry-run" : u.gpiochip,
+	       u.oled_path ? u.oled_path : "off");
 	for (;;) {
 		if ((rc = sigwait(&set, &sig)) != 0) {
 			logmsg("sigwait: %s; shutting down", strerror(rc));
@@ -1125,6 +1211,8 @@ join:
 	/* After T1 is gone: LED off, line released. */
 	if ((rc = led_out_close(&u.led)) < 0)
 		logmsg("LED off/release: %s", strerror(-rc));
+	if ((rc = oled_out_close(&u.oled)) < 0)   /* after T1 too: T1 is its only writer */
+		logmsg("close OLED tty: %s", strerror(-rc));
 	if (u.http_fd >= 0 && close(u.http_fd) != 0)
 		logmsg("close listening socket: %s", strerror(errno));
 	if (u.wake_fd >= 0 && close(u.wake_fd) != 0)
