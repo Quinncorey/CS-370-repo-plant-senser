@@ -35,7 +35,7 @@ TESTS     := $(BUILD)/bin/test_crc32 $(BUILD)/bin/test_plog $(BUILD)/bin/test_pl
              $(BUILD)/bin/test_ui $(BUILD)/bin/test_http $(BUILD)/bin/plog_count $(BUILD)/bin/test_logline \
              $(BUILD)/bin/test_window $(BUILD)/bin/test_model $(BUILD)/bin/test_analyzer \
              $(BUILD)/bin/test_pico $(BUILD)/bin/plog_dump $(BUILD)/bin/test_plog_dump \
-             $(BUILD)/bin/test_d1
+             $(BUILD)/bin/test_d1 $(BUILD)/bin/test_oled_text
 FAULT_WRAP := -Wl,--wrap=pwrite,--wrap=fdatasync
 
 .PHONY: all test asan memcheck bench clean soak soakcheck
@@ -164,6 +164,14 @@ $(BUILD)/bin/test_d1: $(BUILD)/pico/test_d1.o $(BUILD)/pico/d1.o
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
+# plant-ui's side of the OLED: pm_status -> D1 line, limits from pico/d1.h. The test
+# parses every frame with the Pico's own parser (pico/d1.o).
+$(BUILD)/ui/oled_text.o: CFLAGS += -Ipico
+$(BUILD)/tests/test_oled_text.o: CFLAGS += -Iui -Ipico
+$(BUILD)/bin/test_oled_text: $(BUILD)/tests/test_oled_text.o $(BUILD)/ui/oled_text.o $(BUILD)/pico/d1.o
+	@mkdir -p $(dir $@)
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+
 $(BUILD)/bin/crashsim: $(BUILD)/tests/crashsim.o $(PLOG_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
@@ -269,6 +277,7 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_logline $(BUILD)/bin/plant-supervisor $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler $(BUILD)/bin/plant-ui data ui/web
 	$(BUILD)/bin/test_plog_dump $(BUILD)/bin/plog_dump
 	$(BUILD)/bin/test_d1
+	$(BUILD)/bin/test_oled_text
 
 asan:
 	$(MAKE) BUILD=build/asan CC=clang SAN="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all" test
@@ -321,6 +330,7 @@ memcheck: all $(TESTS)
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
 		$(BUILD)/bin/test_plog_dump $(BUILD)/bin/plog_dump
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_d1
+	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_oled_text
 
 # 48 h soak against the installed plantmon.service (run on the Pi, as root).
 # It detaches: check it with `soak/soak.sh status`, end it early with `soak/soak.sh stop`.
