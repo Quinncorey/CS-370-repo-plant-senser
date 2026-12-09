@@ -52,9 +52,9 @@ $(BUILD)/bin/plant-ui: $(BUILD)/ui/plant-ui.o $(BUILD)/ui/status_text.o $(BUILD)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-$(BUILD)/bin/plantctl: $(BUILD)/ui/plantctl.o $(BUILD)/ui/status_text.o
+$(BUILD)/bin/plantctl: $(BUILD)/ui/plantctl.o $(BUILD)/ui/status_text.o $(DB_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE) -o $@
 
 $(BUILD)/bin/plant-supervisor: $(BUILD)/supervisor/plant-supervisor.o
 	@mkdir -p $(dir $@)
@@ -213,9 +213,9 @@ $(BUILD)/bin/test_ui: $(BUILD)/tests/test_ui.o
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
-$(BUILD)/bin/test_plantctl: $(BUILD)/tests/test_plantctl.o $(BUILD)/ui/status_text.o
+$(BUILD)/bin/test_plantctl: $(BUILD)/tests/test_plantctl.o $(BUILD)/ui/status_text.o $(DB_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@
+	$(CC) $(LDFLAGS) $^ $(LDLIBS) $(SQLITE) -o $@
 
 $(BUILD)/bin/test_store_stop: $(BUILD)/tests/test_store_stop.o $(BUILD)/sampler/ring_prod.o $(PLOG_OBJS)
 	@mkdir -p $(dir $@)
@@ -270,7 +270,7 @@ test: all $(TESTS)
 	$(BUILD)/bin/test_pico
 	$(BUILD)/bin/test_pipeline $(BUILD)/bin/plant-store $(BUILD)/bin/plant-sampler data $(BUILD)/bin/plant-supervisor
 	$(BUILD)/bin/test_supervisor $(BUILD)/bin/plant-supervisor $(BUILD)/bin/fake_child
-	$(BUILD)/bin/test_plantctl $(BUILD)/bin/plantctl $(BUILD)/bin/fake_analyzer
+	$(BUILD)/bin/test_plantctl $(BUILD)/bin/plantctl $(BUILD)/bin/fake_analyzer data
 	$(BUILD)/bin/test_led_pattern
 	$(BUILD)/bin/test_ui $(BUILD)/bin/plant-ui $(BUILD)/bin/fake_analyzer ui/web
 	$(BUILD)/bin/test_http
@@ -322,7 +322,7 @@ memcheck: all $(TESTS)
 		$(BUILD)/bin/test_supervisor $(BUILD)/bin/plant-supervisor $(BUILD)/bin/fake_child
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
 		--trace-children-skip='*/fake_analyzer' \
-		$(BUILD)/bin/test_plantctl $(BUILD)/bin/plantctl $(BUILD)/bin/fake_analyzer
+		$(BUILD)/bin/test_plantctl $(BUILD)/bin/plantctl $(BUILD)/bin/fake_analyzer data
 	valgrind -q --error-exitcode=1 --leak-check=full $(BUILD)/bin/test_led_pattern
 	valgrind -q --error-exitcode=1 --leak-check=full --trace-children=yes \
 		--trace-children-skip='*/fake_analyzer' \
