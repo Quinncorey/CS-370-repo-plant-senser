@@ -224,3 +224,197 @@ void plantdb_close(sqlite3 *db)
 	if (db && sqlite3_close(db) != SQLITE_OK)
 		db_warn(db, "close");
 }
+
+int plantdb_list_plants(sqlite3 *db, struct plant_row **out, size_t *n)
+{
+	static const char sql[] =
+		"SELECT p.id, p.name, s.name, p.channel, p.active"
+		"  FROM plant p JOIN species s ON s.id = p.species_id ORDER BY p.id;";
+	sqlite3_stmt *st = NULL;
+	struct plant_row *v = NULL;
+	size_t cnt = 0, cap = 0;
+	int rc, ret = -1;
+
+	if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) {
+		db_warn(db, "prepare list_plants");
+		goto out;
+	}
+	while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+		struct plant_row *r;
+
+		if (cnt == cap) {
+			size_t ncap = cap ? cap * 2 : 16;
+			struct plant_row *nv = realloc(v, ncap * sizeof(*v));
+
+			if (!nv) {
+				fprintf(stderr, "plantdb: realloc: %s\n", strerror(errno));
+				goto out;
+			}
+			v = nv;
+			cap = ncap;
+		}
+		r = &v[cnt++];
+		memset(r, 0, sizeof(*r));
+		r->id = sqlite3_column_int64(st, 0);
+		copy_text(r->name, sizeof(r->name), sqlite3_column_text(st, 1));
+		copy_text(r->species, sizeof(r->species), sqlite3_column_text(st, 2));
+		r->channel = sqlite3_column_type(st, 3) == SQLITE_NULL ? -1 : sqlite3_column_int(st, 3);
+		r->active = sqlite3_column_int(st, 4);
+	}
+	if (rc != SQLITE_DONE) {
+		db_warn(db, "step list_plants");
+		goto out;
+	}
+	*out = v;
+	*n = cnt;
+	v = NULL;
+	ret = 0;
+out:
+	free(v);
+	sqlite3_finalize(st);
+	return ret;
+}
+
+int plantdb_list_species(sqlite3 *db, char (**out)[64], size_t *n)
+{
+	sqlite3_stmt *st = NULL;
+	char (*v)[64] = NULL;
+	size_t cnt = 0, cap = 0;
+	int rc, ret = -1;
+
+	if (sqlite3_prepare_v2(db, "SELECT name FROM species ORDER BY name;", -1, &st, NULL) != SQLITE_OK) {
+		db_warn(db, "prepare list_species");
+		goto out;
+	}
+	while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+		if (cnt == cap) {
+			size_t ncap = cap ? cap * 2 : 16;
+			char (*nv)[64] = realloc(v, ncap * sizeof(*v));
+
+			if (!nv) {
+				fprintf(stderr, "plantdb: realloc: %s\n", strerror(errno));
+				goto out;
+			}
+			v = nv;
+			cap = ncap;
+		}
+		copy_text(v[cnt++], sizeof(v[0]), sqlite3_column_text(st, 0));
+	}
+	if (rc != SQLITE_DONE) {
+		db_warn(db, "step list_species");
+		goto out;
+	}
+	*out = v;
+	*n = cnt;
+	v = NULL;
+	ret = 0;
+out:
+	free(v);
+	sqlite3_finalize(st);
+	return ret;
+}
+
+/* Runs sql with ?1 = text (NULL binds NULL), ?2 = a, ?3 = b; parameters past the
+ * statement's last are skipped. With val: the first column of the first row (NULL
+ * reads as -1). 1: a row, 0: no row / done, -1: error (logged). */
+static int run(sqlite3 *db, const char *sql, const char *text, int64_t a, int64_t b,
+	       int64_t *val)
+{
+	sqlite3_stmt *st = NULL;
+	int np, rc, ret = -1;
+
+	if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) {
+		db_warn(db, "prepare use_plant");
+		goto out;
+	}
+	np = sqlite3_bind_parameter_count(st);
+	if ((np >= 1 && (text ? sqlite3_bind_text(st, 1, text, -1, SQLITE_STATIC)
+			      : sqlite3_bind_null(st, 1)) != SQLITE_OK) ||
+	    (np >= 2 && sqlite3_bind_int64(st, 2, a) != SQLITE_OK) ||
+	    (np >= 3 && sqlite3_bind_int64(st, 3, b) != SQLITE_OK)) {
+		db_warn(db, "bind use_plant");
+		goto out;
+	}
+	rc = sqlite3_step(st);
+	if (rc == SQLITE_ROW) {
+		if (val)
+			*val = sqlite3_column_type(st, 0) == SQLITE_NULL ? -1 : sqlite3_column_int64(st, 0);
+		ret = 1;
+	} else if (rc == SQLITE_DONE) {
+		ret = 0;
+	} else {
+		db_warn(db, "step use_plant");
+	}
+out:
+	sqlite3_finalize(st);
+	return ret;
+}
+
+int plantdb_use_plant(sqlite3 *db, const char *name, const char *species,
+		      int *created, int *channel)
+{
+	int64_t sid = -1, pid = -1, same = 0, ch = 0;
+	size_t len = name ? strlen(name) : 0;
+	int r, ret = -1;
+
+	if (len < 1 || len > 63)
+		return PLANTDB_USE_BAD_NAME;
+	if (sqlite3_exec(db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) {
+		db_warn(db, "begin use_plant");
+		return -1;
+	}
+	if (species) {
+		r = run(db, "SELECT id FROM species WHERE name = ?1;", species, 0, 0, &sid);
+		if (r <= 0) {
+			ret = r < 0 ? -1 : PLANTDB_USE_UNKNOWN_SPECIES;
+			goto rollback;
+		}
+	}
+	if (run(db, "SELECT count(*) FROM plant WHERE name = ?1;", name, 0, 0, &same) != 1)
+		goto rollback;
+	if (same > 1) {
+		ret = PLANTDB_USE_AMBIGUOUS;
+		goto rollback;
+	}
+	if (same == 0 && !species) {
+		ret = PLANTDB_USE_NEED_SPECIES;
+		goto rollback;
+	}
+	if (same == 1 && run(db, "SELECT id FROM plant WHERE name = ?1;", name, 0, 0, &pid) != 1)
+		goto rollback;
+	/* The probe's channel: the one the analyzer would pick now, else 0. */
+	r = run(db, "SELECT channel FROM plant WHERE channel IS NOT NULL"
+		    " ORDER BY active DESC, id LIMIT 1;", NULL, 0, 0, &ch);
+	if (r < 0)
+		goto rollback;
+	if (r == 0)
+		ch = 0;
+	/* One probe per device: clear every other plant's channel first (UNIQUE). */
+	if (run(db, "UPDATE plant SET channel = NULL WHERE channel IS NOT NULL AND id <> ?2;",
+		NULL, pid, 0, NULL) < 0)
+		goto rollback;
+	if (same == 1) {
+		if (run(db, "UPDATE plant SET channel = ?3, active = 1 WHERE id = ?2;",
+			NULL, pid, ch, NULL) < 0)
+			goto rollback;
+		if (species && run(db, "UPDATE plant SET species_id = ?3 WHERE id = ?2;",
+				   NULL, pid, sid, NULL) < 0)
+			goto rollback;
+	} else if (run(db, "INSERT INTO plant (name, species_id, channel) VALUES (?1, ?2, ?3);",
+		       name, sid, ch, NULL) < 0) {
+		goto rollback;
+	}
+	if (sqlite3_exec(db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
+		db_warn(db, "commit use_plant");
+		goto rollback;
+	}
+	if (created)
+		*created = same == 0;
+	if (channel)
+		*channel = (int)ch;
+	return 0;
+rollback:
+	if (sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL) != SQLITE_OK)
+		db_warn(db, "rollback use_plant");
+	return ret;
+}

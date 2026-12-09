@@ -1,10 +1,12 @@
 /* test_plantctl.c: status_text wording + plantctl end to end (FAKE data)
  *
- * usage: test_plantctl <path-to-plantctl> <path-to-fake_analyzer>
+ * usage: test_plantctl <path-to-plantctl> <path-to-fake_analyzer> <data_dir>
  * Part 1 calls status_text.c directly: exact wording, faults as words, the
  * SYNTH/REPLAY label last, a line that doesn't fit refused, unterminated names,
  * and pm_status_check rejecting each bad field. Part 2 runs the real plantctl
  * against fake_analyzer scripts and checks its output and exit codes 0/1/2.
+ * Part 3 runs plantctl plants / use -n on a scratch plants.db (schema + seed from
+ * data_dir): listing, switching, creating, refusals (exit 1, db unchanged).
  */
 #define _GNU_SOURCE  /* mkdtemp, pipe2 */
 
@@ -20,6 +22,7 @@
 #include <unistd.h>
 
 #include "check.h"
+#include "plantdb.h"
 #include "plantmon_uapi.h"
 #include "status_text.h"
 
@@ -196,17 +199,17 @@ static int stop_fake(pid_t pid)
 	return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
 }
 
-/* Runs plantctl with args (NULL-terminated, at most 3); stdout and stderr into out.
+/* Runs plantctl with args (NULL-terminated, at most 8); stdout and stderr into out.
  * Its exit status, or -1. *ms: how long it ran. */
 static int run_ctl(const char *const *args, char *out, size_t cap, int64_t *ms)
 {
-	char *argv[5] = { (char *)ctl_bin };
+	char *argv[10] = { (char *)ctl_bin };
 	int64_t t0 = now_ms();
 	int p[2], n = 1, status;
 	size_t got = 0;
 	pid_t pid;
 
-	for (; *args && n < 4; args++)
+	for (; *args && n < 9; args++)
 		argv[n++] = (char *)*args;
 	if (pipe2(p, O_CLOEXEC) != 0)
 		return -1;
@@ -292,10 +295,88 @@ static int test_live(void)
 	return 0;
 }
 
+/* The plant name on the probe, as the analyzer would pick it ("" if none). */
+static const char *probe_plant(const char *db_path)
+{
+	static char name[64];
+	struct plant_profile *p = NULL;
+	size_t n = 0;
+	sqlite3 *db = plantdb_open(db_path, 1);
+
+	name[0] = '\0';
+	if (db && plantdb_load_profiles(db, &p, &n) == 0)
+		for (size_t i = 0; i < n; i++)
+			if (p[i].channel >= 0) {
+				snprintf(name, sizeof(name), "%s", p[i].name);
+				break;
+			}
+	free(p);
+	plantdb_close(db);
+	return name;
+}
+
+static int test_db(const char *data_dir)
+{
+	char db_path[96], schema[600], seed[600], out[2048];
+	sqlite3 *db;
+	int64_t ms;
+
+	snprintf(db_path, sizeof(db_path), "%s/plants.db", dir);
+	snprintf(schema, sizeof(schema), "%.500s/schema.sql", data_dir);
+	snprintf(seed, sizeof(seed), "%.500s/species_seed.sql", data_dir);
+	REQUIRE(sqlite3_open(db_path, &db) == SQLITE_OK);
+	if (plantdb_exec_file(db, schema) != 0 || plantdb_exec_file(db, seed) != 0) {
+		sqlite3_close(db);
+		REQUIRE(0);
+	}
+	sqlite3_close(db);
+
+	{ const char *a[] = { "-d", db_path, "plants", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 0);
+	  CHECK(strstr(out, "no plants yet") && strstr(out, "species: basil, cactus, fern")); }
+	/* refusals: exit 1, nothing changes */
+	{ const char *a[] = { "-d", db_path, "-n", "use", "Olive", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 1 && strstr(out, "give its species too")); }
+	{ const char *a[] = { "-d", db_path, "-n", "use", "Olive", "triffid", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 1 && strstr(out, "no species 'triffid'")); }
+	{ const char *a[] = { "-d", db_path, "-n", "use", "", "fern", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 1 && strstr(out, "1 to 63 bytes")); }
+	CHECK(strcmp(probe_plant(db_path), "") == 0);
+	/* create, switch, switch back */
+	{ const char *a[] = { "-d", db_path, "-n", "use", "Olive tree", "fern", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 0);
+	  CHECK(strstr(out, "added: Olive tree is on the probe now (channel 0)") != NULL); }
+	{ const char *a[] = { "-d", db_path, "-n", "use", "Basil", "basil", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 0); }
+	CHECK(strcmp(probe_plant(db_path), "Basil") == 0);   /* though Olive tree's id is lower */
+	{ const char *a[] = { "-d", db_path, "plants", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 0);
+	  CHECK(strstr(out, "* Basil") && strstr(out, "(on the probe)") && strstr(out, "  Olive tree")); }
+	{ const char *a[] = { "-d", db_path, "-n", "use", "Olive tree", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 0 && strstr(out, "Olive tree is on the probe")); }
+	CHECK(strcmp(probe_plant(db_path), "Olive tree") == 0);
+	/* without -n: the database changes; the reload can't be confirmed here (no real
+	 * analyzer on this socket), so exit 2 with the reason */
+	{ const char *a[] = { "-d", db_path, "-s", sock, "use", "Basil", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 2); }
+	CHECK(strcmp(probe_plant(db_path), "Basil") == 0);
+	/* a db that isn't there: exit 2, not created */
+	{ const char *a[] = { "-d", "/nonexistent/plants.db", "plants", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 2 && strstr(out, "cannot open")); }
+	{ const char *a[] = { "-d", db_path, "use", NULL };
+	  CHECK(run_ctl(a, out, sizeof(out), &ms) == 1); }
+	CHECK(unlink(db_path) == 0);
+	/* WAL mode: a read-only connection that closes last leaves these behind */
+	{ char side[128];
+	  snprintf(side, sizeof(side), "%s-wal", db_path); (void)unlink(side);
+	  snprintf(side, sizeof(side), "%s-shm", db_path); (void)unlink(side); }
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
-	if (argc != 3) {
-		fprintf(stderr, "usage: test_plantctl <plantctl> <fake_analyzer>\n");
+	if (argc != 4) {
+		fprintf(stderr, "usage: test_plantctl <plantctl> <fake_analyzer> <data_dir>\n");
 		return 2;
 	}
 	ctl_bin = argv[1];
@@ -309,6 +390,7 @@ int main(int argc, char **argv)
 	snprintf(sock, sizeof(sock), "%s/a.sock", dir);
 	snprintf(fake_log, sizeof(fake_log), "%s/fake.log", dir);
 	test_live();
+	test_db(argv[3]);
 	CHECK(unlink(fake_log) == 0);
 	CHECK(rmdir(dir) == 0);   /* fails if a stopped fake left its socket behind */
 	CHECK_DONE("test_plantctl");

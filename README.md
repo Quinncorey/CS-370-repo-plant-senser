@@ -304,7 +304,16 @@ cable unplugged. A stop (`systemctl stop plantmon`) is clean and must not reset 
   dashboard; fast 5 Hz blink = a sensor or storage fault, or the analyzer has
   gone quiet; three quick blips every 30 s on top = synthesized or replayed data.
 - Button: press once after watering.
-- Change the plant or its species (species names: step 4):
+- Switch the plant on the probe [lab: 2026-12-09, test_plantctl + test_plantdb]:
+
+      sudo plantctl plants                  # every plant (* = on the probe) and the species names
+      sudo plantctl use Basil               # an existing plant, by name
+      sudo plantctl use "Kitchen fern" fern # a new plant (species required), or a new species
+
+  The new plant takes over the probe's channel (and its calibration); the old one
+  stays in the list without a channel. plantctl then reloads the analyzer and prints
+  the new status. Press the button after moving the probe, so the forecast doesn't
+  fit across two pots. `-n` changes plants.db only. The same by hand:
 
       sudo sqlite3 /var/lib/plantmon/plants.db "UPDATE plant SET name='Kitchen fern',
         species_id=(SELECT id FROM species WHERE name='fern') WHERE channel=0;"

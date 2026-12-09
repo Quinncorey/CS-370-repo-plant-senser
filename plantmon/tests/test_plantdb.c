@@ -9,6 +9,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <stdio.h>
+
 #include "check.h"
 #include "plantdb.h"
 
@@ -130,6 +132,109 @@ static int test_open_file(void)
 	return 0;
 }
 
+/* The analyzer's pick: the first active plant (by id) with a channel. */
+static const char *pick(sqlite3 *db, int *channel)
+{
+	static char name[64];
+	struct plant_profile *p = NULL;
+	size_t n = 0;
+
+	name[0] = '\0';
+	*channel = -1;
+	if (plantdb_load_profiles(db, &p, &n) == 0)
+		for (size_t i = 0; i < n; i++)
+			if (p[i].channel >= 0) {
+				snprintf(name, sizeof(name), "%s", p[i].name);
+				*channel = p[i].channel;
+				break;
+			}
+	free(p);
+	return name;
+}
+
+/* plantdb_use_plant (plantctl use): switch, create, change species, keep the
+ * probe's channel and calibration, refuse without changing anything. */
+static int test_use(void)
+{
+	sqlite3 *db;
+	struct plant_row *rows = NULL;
+	char (*sp)[64] = NULL;
+	size_t n = 0;
+	int created = -1, ch = -1, pch;
+	char long_name[80];
+
+	REQUIRE(sqlite3_open(":memory:", &db) == SQLITE_OK);
+	REQUIRE(plantdb_exec_file(db, schema) == 0 && plantdb_exec_file(db, seed) == 0);
+	CHECK(sqlite3_exec(db, "PRAGMA foreign_keys = ON;", NULL, NULL, NULL) == SQLITE_OK);
+
+	/* refusals on an empty db */
+	memset(long_name, 'x', 64);
+	long_name[64] = '\0';
+	CHECK(plantdb_use_plant(db, "", "fern", NULL, NULL) == PLANTDB_USE_BAD_NAME);
+	CHECK(plantdb_use_plant(db, long_name, "fern", NULL, NULL) == PLANTDB_USE_BAD_NAME);
+	CHECK(plantdb_use_plant(db, "Olive", NULL, NULL, NULL) == PLANTDB_USE_NEED_SPECIES);
+	CHECK(plantdb_use_plant(db, "Olive", "triffid", NULL, NULL) == PLANTDB_USE_UNKNOWN_SPECIES);
+	CHECK(count(db, "SELECT count(*) FROM plant;") == 0);
+
+	/* create: channel 0 when nobody holds one */
+	CHECK(plantdb_use_plant(db, "Olive", "fern", &created, &ch) == 0 && created == 1 && ch == 0);
+	CHECK(strcmp(pick(db, &pch), "Olive") == 0 && pch == 0);
+	CHECK(plantdb_set_calibration(db, 0, 3200, 1500) == 0);
+
+	/* switch to a new plant: Olive keeps its row, loses the channel */
+	CHECK(plantdb_use_plant(db, "Basil", "basil", &created, &ch) == 0 && created == 1 && ch == 0);
+	CHECK(strcmp(pick(db, &pch), "Basil") == 0 && pch == 0);
+	CHECK(count(db, "SELECT count(*) FROM plant WHERE name = 'Olive' AND channel IS NULL;") == 1);
+
+	/* back to an existing plant, without and with a species change */
+	CHECK(plantdb_use_plant(db, "Olive", NULL, &created, &ch) == 0 && created == 0 && ch == 0);
+	CHECK(strcmp(pick(db, &pch), "Olive") == 0);
+	CHECK(count(db, "SELECT count(*) FROM plant p JOIN species s ON s.id = p.species_id"
+	                " WHERE p.name = 'Olive' AND s.name = 'fern';") == 1);
+	CHECK(plantdb_use_plant(db, "Olive", "rose", NULL, NULL) == 0);
+	CHECK(count(db, "SELECT count(*) FROM plant p JOIN species s ON s.id = p.species_id"
+	                " WHERE p.name = 'Olive' AND s.name = 'rose';") == 1);
+
+	/* an inactive plant is made active */
+	CHECK(exec_ok(db, "UPDATE plant SET active = 0 WHERE name = 'Basil';"));
+	CHECK(plantdb_use_plant(db, "Basil", NULL, NULL, NULL) == 0);
+	CHECK(strcmp(pick(db, &pch), "Basil") == 0);
+
+	/* the probe keeps the channel it is on (here 2), so its calibration stays with it */
+	CHECK(exec_ok(db, "UPDATE plant SET channel = 2 WHERE name = 'Basil';"));
+	CHECK(plantdb_use_plant(db, "Olive", NULL, NULL, &ch) == 0 && ch == 2);
+	CHECK(count(db, "SELECT count(*) FROM plant WHERE channel IS NOT NULL;") == 1);
+	CHECK(count(db, "SELECT count(*) FROM calibration;") == 1);
+
+	/* two plants with one name: refused, nothing changes */
+	CHECK(plantdb_add_plant(db, "Twin", "fern", NULL, -1, NULL) == 0);
+	CHECK(plantdb_add_plant(db, "Twin", "cactus", NULL, -1, NULL) == 0);
+	CHECK(plantdb_use_plant(db, "Twin", NULL, NULL, NULL) == PLANTDB_USE_AMBIGUOUS);
+	CHECK(plantdb_use_plant(db, "Twin", "rose", NULL, NULL) == PLANTDB_USE_AMBIGUOUS);
+	CHECK(strcmp(pick(db, &pch), "Olive") == 0 && pch == 2);
+	CHECK(plantdb_use_plant(db, "Basil", "triffid", NULL, NULL) == PLANTDB_USE_UNKNOWN_SPECIES);
+	CHECK(strcmp(pick(db, &pch), "Olive") == 0);
+	CHECK(count(db, "SELECT count(*) FROM plant;") == 4);
+
+	/* the transaction is closed after every call, refused or not */
+	CHECK(sqlite3_get_autocommit(db) != 0);
+
+	/* listing */
+	CHECK(plantdb_list_plants(db, &rows, &n) == 0 && n == 4);
+	if (rows && n == 4) {
+		CHECK(strcmp(rows[0].name, "Olive") == 0 && strcmp(rows[0].species, "rose") == 0);
+		CHECK(rows[0].channel == 2 && rows[0].active == 1);
+		CHECK(rows[1].channel == -1);
+	}
+	free(rows);
+	CHECK(plantdb_list_species(db, &sp, &n) == 0 && n == 10);
+	if (sp && n == 10)
+		CHECK(strcmp(sp[0], "basil") == 0 && strcmp(sp[9], "succulent") == 0);
+	free(sp);
+	sqlite3_close(db);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	const char *dir = argc > 1 ? argv[1] : "data";
@@ -138,5 +243,6 @@ int main(int argc, char **argv)
 	snprintf(seed, sizeof(seed), "%.4000s/species_seed.sql", dir);
 	test_schema_and_wrapper();
 	test_open_file();
+	test_use();
 	CHECK_DONE("test_plantdb");
 }
